@@ -56,25 +56,24 @@ symlinking, drifts versions). [`.npmrc`](.npmrc): `engine-strict` + `save-exact`
 Dependency updates run through **Renovate**, configured in
 [`.github/renovate.json5`](.github/renovate.json5) and run by
 [`.github/workflows/renovate.yml`](.github/workflows/renovate.yml) on weekdays. It is
-**self-hosted**: the job uses its own `GITHUB_TOKEN`, so there is no App or PAT to mint.
-The hosted Renovate App must **not** also be installed on the repo — both would write the
-same dashboard issue and `renovate/*` branches. Validate the config with
+**self-hosted**: the job mints a short-lived token for a private GitHub App owned by the
+org, exchanging this workflow's OIDC token for it (workload federation), so there is no
+App private key in a secret to store or rotate. The hosted Renovate App must **not** also
+be installed on the repo — both would write the same dashboard issue and `renovate/*`
+branches. Validate the config with
 `npx --yes --package renovate renovate-config-validator`.
 
-Three `GITHUB_TOKEN` consequences are load-bearing, and each is commented at its site:
+Three things are load-bearing, and each is commented at its site:
 
-- A PR created with `GITHUB_TOKEN` gets its `pull_request` runs in an **approval-required
-  state**, so the required checks would never start on their own. The workflow's final
-  step dispatches `ci.yml` and `privacy-scan.yml` for each open `renovate/*` branch
-  instead (`workflow_dispatch` is exempt from that rule). Both workflows are safe to
-  dispatch — neither reads PR context.
-- It cannot carry the `workflows` permission, so Renovate cannot push changes under
-  `.github/workflows/**`; those action pins are excluded and bumped by hand. Composite
-  actions in `.github/actions/**` stay managed. The Renovate container is therefore
-  tagged `:45` — floating within the major, so it stays current on its own — rather
-  than pinned by digest, because Renovate could not bump its own pin either. The
-  container major and the `renovatebot/github-action` SHA are hand-bumped together.
-- It cannot read Dependabot alerts, so `osvVulnerabilityAlerts` is the security-PR source.
+- **The workload federation policy on the App is the trust anchor.** It names this repo,
+  `.github/workflows/renovate.yml`, the `main` branch, and the `schedule` +
+  `workflow_dispatch` events. Adding a trigger to the workflow without updating the policy
+  makes the token exchange fail on those runs.
+- **The App's permission set is the ceiling** on what Renovate can do. The job's own
+  `GITHUB_TOKEN` stays `contents: read` + `id-token: write`; every write goes through the
+  federated token. The client ID is a repo *variable* (`RENOVATE_APP_CLIENT_ID`), not a
+  secret — it is public.
+- **The token is scoped to the App's installation**, so install the App on this repo only.
 
 Renovate's control surface is the `Dependency Dashboard` issue (`:dependencyDashboard`,
 pulled in by `config:recommended`): it lists every pending update and lets you trigger

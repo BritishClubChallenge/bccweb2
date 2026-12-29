@@ -2,21 +2,19 @@
 # SPDX-License-Identifier: MPL-2.0
 name: Renovate
 
-# Dependency updates, self-hosted. Renovate runs here with the workflow's own
-# GITHUB_TOKEN — there is no GitHub App or PAT to mint or rotate. Three
-# consequences of that are load-bearing, so read this before editing:
+# Dependency updates, self-hosted. Renovate runs with a short-lived token for a
+# private GitHub App owned by this org, minted by exchanging this workflow's OIDC
+# token for it (workload federation) — so there is no App private key sitting in
+# a secret to store or rotate.
 #
-#   1. A pull request created with GITHUB_TOKEN gets its `pull_request` runs in
-#      an approval-required state, so the required checks would never start on
-#      their own. The last step works around it: `workflow_dispatch` is exempt
-#      from that rule, so it dispatches the two check workflows for each open
-#      renovate/* branch.
-#   2. GITHUB_TOKEN cannot carry the `workflows` permission, so Renovate cannot
-#      push a branch touching .github/workflows/** — those action pins are
-#      excluded in .github/renovate.json5 and bumped by hand. The composite
-#      actions under .github/actions/** are unaffected and stay managed.
-#   3. It cannot read Dependabot alerts either, so security pull requests come
-#      from `osvVulnerabilityAlerts`.
+# The trust anchor is a workload federation policy on the App. It names this
+# repository, this workflow file, the `main` branch, and the `schedule` +
+# `workflow_dispatch` events. ADDING A TRIGGER HERE WITHOUT UPDATING THAT POLICY
+# makes the token exchange fail on those runs.
+#
+# The App's permission set is the ceiling on what Renovate can do. The job's own
+# GITHUB_TOKEN stays read-only; every write comes from the federated token. The
+# token is scoped to the App's installation, so install the App on this repo only.
 #
 # Repository config: .github/renovate.json5.
 # Do NOT also install the hosted Renovate App on this repo: both would write the
@@ -27,13 +25,11 @@ on:
     - cron: "23 5 * * 1-5"
   workflow_dispatch:
 
-# Least privilege, widened to what Renovate actually does: write branches and
-# PRs, write the dependency dashboard issue, and dispatch the check workflows.
+# Least privilege: the job's own token only reads the repo and mints the OIDC
+# token. Everything Renovate writes goes through the federated App token below.
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  actions: write
+  contents: read
+  id-token: write
 
 # One Renovate run at a time; a queued run waits rather than cancelling.
 concurrency:
@@ -50,6 +46,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # client-id is a repo variable, not a secret: it is public. Omitting
+      # private-key is what selects the federated OIDC exchange over the
+      # static-key path.
+      - name: Mint Renovate App token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
 
       - name: Run Renovate
         uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
@@ -68,34 +73,8 @@ jobs:
           # Renovate only needs the lockfile updated; CI still enforces engines.
           RENOVATE_CUSTOM_ENV_VARIABLES: '{"npm_config_engine_strict":"false"}'
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Floating within the major on purpose. Renovate cannot bump its own
-          # image here: that means writing .github/workflows/**, which GITHUB_TOKEN
-          # cannot do (see note 2 above), so a digest pin would be hand-bumped
-          # forever. `45` still needs a deliberate bump per major — which lands
-          # with the action SHA below, hand-bumped for the same reason. Use
-          # `:latest` instead to also take majors unreviewed; see AGENTS.md.
+          token: ${{ steps.app.outputs.token }}
+          # Floating within the major on purpose: it stays current on its own,
+          # and a major lands with a deliberate bump. Renovate manages the action
+          # pins in this file now, but not this image reference.
           renovate-image: ghcr.io/renovatebot/renovate:45
-
-      # See note 1 at the top. Skip a branch whose head commit already has a
-      # green Tests run, so a settled pull request is not re-dispatched every
-      # Renovate run.
-      - name: Start checks on Renovate pull requests
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh pr list --state open --limit 100 \
-            --json number,headRefName,headRefOid \
-            --jq '.[] | select(.headRefName | startswith("renovate/")) | "\(.number) \(.headRefName) \(.headRefOid)"' |
-          while read -r number branch sha; do
-            green=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name == "Tests" and .conclusion == "success")] | length')
-            if [ "$green" = "0" ]; then
-              echo "dispatching checks for #${number} (${branch})"
-              gh workflow run ci.yml --ref "$branch"
-              gh workflow run privacy-scan.yml --ref "$branch"
-            else
-              echo "#${number} (${branch}) already has a green Tests run"
-            fi
-          done

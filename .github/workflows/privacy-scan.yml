@@ -7,9 +7,6 @@ on:
   push:
     branches:
       - main
-  # Renovate dispatches this for its own renovate/* branches; see the note in
-  # .github/workflows/ci.yml and the header of .github/workflows/renovate.yml.
-  workflow_dispatch:
 
 # Least-privilege default: the scan only checks out the repo and reads blobs from
 # a local Azurite. upload-artifact (on failure) needs no extra scope.

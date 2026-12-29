@@ -6,10 +6,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Renovate dispatches this for its own renovate/* branches: a PR created with
-  # GITHUB_TOKEN gets its pull_request runs in an approval-required state, and
-  # workflow_dispatch is exempt from that rule. See .github/workflows/renovate.yml.
-  workflow_dispatch:
 
 # Least-privilege default for every job: these jobs only read the repo (build,
 # test, lint) — none write contents, comment, push images, or use
