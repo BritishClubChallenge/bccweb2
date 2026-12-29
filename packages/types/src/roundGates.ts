@@ -33,6 +33,18 @@ export interface RoundGateFailure {
   slots: RoundGateSlot[];
 }
 
+/**
+ * The gate state for a round's offered lifecycle actions, exposed on the
+ * manager's round view (`GET /api/rounds/{id}`). Each entry is `null` when that
+ * action's gate would pass or the action is not offered in the round's current
+ * status, and is computed from the same predicates the lock/complete handlers
+ * enforce so the two cannot disagree.
+ */
+export interface RoundGateState {
+  readonly lock: RoundGateFailure | null;
+  readonly complete: RoundGateFailure | null;
+}
+
 export function isRoundGateCode(value: unknown): value is RoundGateCode {
   return (
     value === ROUND_GATE_CODES.signaturesIncomplete ||
