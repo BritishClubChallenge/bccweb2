@@ -40,17 +40,17 @@ typecheck: ## Typecheck all workspaces (incl. test-only tsconfig where present)
 	npm run test:typecheck --workspaces --if-present
 
 .PHONY: test
-test: ## Run all tests (requires Azurite for API tests)
-	npx vitest run
+test: ## Run all tests (managed in-memory Azurite for API tests)
+	node scripts/with-azurite.mjs -- npx vitest run
 
 # Run the heavy/slow API lib tests excluded from 'make test'. Records runtime.
 .PHONY: test-heavy
 test-heavy:
-	VITEST_HEAVY=1 npx vitest run --project @bccweb/api
+	VITEST_HEAVY=1 node scripts/with-azurite.mjs -- npx vitest run --project @bccweb/api
 
 .PHONY: test-integration
-test-integration: ## Run opt-in PureTrack LIVE-API integration tests (needs apps/api/.env + Azurite + network; self-skips without creds)
-	VITEST_INTEGRATION=1 npx vitest run --project @bccweb/api
+test-integration: ## Run opt-in PureTrack LIVE-API integration tests (needs apps/api/.env + network; self-skips without creds)
+	VITEST_INTEGRATION=1 node scripts/with-azurite.mjs -- npx vitest run --project @bccweb/api
 
 .PHONY: validate-bacpac
 validate-bacpac: ## Real BACPAC validation via blob connection/account identity; defaults Azurite, self-skips without BACPAC_PATH/sqlpackage
