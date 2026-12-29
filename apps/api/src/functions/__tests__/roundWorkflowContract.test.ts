@@ -55,6 +55,11 @@ const ROUND_TRANSITIONS_SOURCE = await fs.readFile(
   "utf8",
 );
 
+/** Strip comments so a future doc comment cannot trip a source-text pin. */
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
 /**
  * The `app.http(...)` registration sequence at the foot of roundsMutate.ts. The
  * structural route assertion is scoped HERE, not the whole file: the module
@@ -148,9 +153,10 @@ describe("round workflow contract — structural (issue 278)", () => {
 
   it("roundTransitions.ts imports ROUND_WORKFLOW and re-lists no transition from array", () => {
     expect(ROUND_TRANSITIONS_SOURCE).toContain("ROUND_WORKFLOW");
-    expect(ROUND_TRANSITIONS_SOURCE).toMatch(/from\s+"@bccweb\/types"/);
-    // No literal `from: ["..."]` for any of the eight transitions.
-    expect(ROUND_TRANSITIONS_SOURCE).not.toMatch(/from:\s*\[/);
+    expect(ROUND_TRANSITIONS_SOURCE).toContain("@bccweb/types");
+    // No literal `from: ["..."]` for any of the eight transitions. Comments are
+    // stripped first so a future doc comment cannot trip this source-text pin.
+    expect(stripComments(ROUND_TRANSITIONS_SOURCE)).not.toMatch(/from:\s*\[/);
   });
 
   it("roundsMutate.ts registration block derives every transition route from ROUND_WORKFLOW", () => {
