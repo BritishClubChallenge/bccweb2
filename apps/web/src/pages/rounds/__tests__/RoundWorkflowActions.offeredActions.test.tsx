@@ -72,6 +72,20 @@ function workflowButtonLabels(): string[] {
     );
 }
 
+/**
+ * The expected per-status labels AND display order, written out independently of
+ * `workflowActionsFor`. Comparing the component to the projection it calls would
+ * be vacuous — a wrong projection or a broken sort would still pass.
+ */
+const EXPECTED_LABELS: Record<RoundStatus, string[]> = {
+  Proposed: ["Confirm", "Cancel Round"],
+  Confirmed: ["Mark Brief Complete", "Cancel Round"],
+  BriefComplete: ["Lock Round", "Reopen Brief"],
+  Locked: ["Complete Round", "Unlock"],
+  Complete: [],
+  Cancelled: ["Uncancel"],
+};
+
 const OFFERED = ROUND_STATUSES.flatMap((status) =>
   availableRoundActions(status).map(
     (action) => [`${status} / ${action}`, status, action] as const,
@@ -93,10 +107,7 @@ describe("RoundWorkflowActions offered actions", () => {
     (status) => {
       render(<Harness status={status} runAction={vi.fn()} />);
 
-      const expected = workflowActionsFor(status).map(
-        ({ presentation }) => presentation.label,
-      );
-      expect(workflowButtonLabels()).toEqual(expected);
+      expect(workflowButtonLabels()).toEqual(EXPECTED_LABELS[status]);
 
       const recreate = screen.queryByRole("button", {
         name: "Recreate PureTrack Groups",
@@ -106,6 +117,15 @@ describe("RoundWorkflowActions offered actions", () => {
       } else {
         expect(recreate).not.toBeInTheDocument();
       }
+    },
+  );
+
+  it.each(ROUND_STATUSES)(
+    "workflowActionsFor(%s) projects to the expected labels and order",
+    (status) => {
+      expect(
+        workflowActionsFor(status).map(({ presentation }) => presentation.label),
+      ).toEqual(EXPECTED_LABELS[status]);
     },
   );
 
