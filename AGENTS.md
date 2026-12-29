@@ -55,7 +55,7 @@ symlinking, drifts versions). [`.npmrc`](.npmrc): `engine-strict` + `save-exact`
 
 Dependency updates run through **Renovate**, configured in
 [`renovate.json5`](renovate.json5) and validated with
-`npx --yes renovate-config-validator`. Renovate is a GitHub App and must be installed
+`npx --yes --package renovate renovate-config-validator`. Renovate is a GitHub App and must be installed
 on the org — without it the config is inert. Its control surface is the
 `Dependency Dashboard` issue (`:dependencyDashboard`, pulled in by
 `config:recommended`): it lists every pending update and lets you trigger any one
@@ -67,7 +67,10 @@ same PR, so the npm-workspaces/single-lockfile breakage Dependabot produced (`np
 EUSAGE; PRs #151/#157/#199/#202) no longer happens — individual bumps land green. Root
 npm updates are otherwise ungrouped, except where `config:recommended`'s ecosystem
 groups (monorepos, `@vitest/*`, …) combine siblings; `scripts/migrate` and
-`github-actions` are grouped. `@types/node` majors stay disabled — bump it by hand with
+`github-actions` are grouped. `ignorePaths` is overridden in `renovate.json5` so the
+byte-for-byte mirror at `iac/environment/tests/unit/stamp-fixture` moves with the stamp
+module it copies — CI diffs the two (`Check stamp fixture sync`), so leaving the fixture
+ignored (as `config:recommended` does by default) would turn every provider bump red. `@types/node` majors stay disabled — bump it by hand with
 the Node runtime (rationale in the rule's comment). Vulnerability fixes come from
 Renovate's GitHub vulnerability-alert integration and raise PRs immediately, outside
 the quarterly window (this repo has Dependabot *security* updates disabled).
