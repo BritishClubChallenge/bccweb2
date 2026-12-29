@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: 2026 British Club Challenge authors
+# SPDX-License-Identifier: MPL-2.0
+name: Renovate
+
+# Dependency updates, self-hosted. Renovate runs here with the workflow's own
+# GITHUB_TOKEN — there is no GitHub App or PAT to mint or rotate. Three
+# consequences of that are load-bearing, so read this before editing:
+#
+#   1. A pull request created with GITHUB_TOKEN gets its `pull_request` runs in
+#      an approval-required state, so the required checks would never start on
+#      their own. The last step works around it: `workflow_dispatch` is exempt
+#      from that rule, so it dispatches the two check workflows for each open
+#      renovate/* branch.
+#   2. GITHUB_TOKEN cannot carry the `workflows` permission, so Renovate cannot
+#      push a branch touching .github/workflows/** — those action pins are
+#      excluded in .github/renovate.json5 and bumped by hand. The composite
+#      actions under .github/actions/** are unaffected and stay managed.
+#   3. It cannot read Dependabot alerts either, so security pull requests come
+#      from `osvVulnerabilityAlerts`.
+#
+# Repository config: .github/renovate.json5.
+# Do NOT also install the hosted Renovate App on this repo: both would write the
+# same dependency dashboard issue and the same renovate/* branches.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1-5"
+  workflow_dispatch:
+
+# Least privilege, widened to what Renovate actually does: write branches and
+# PRs, write the dependency dashboard issue, and dispatch the check workflows.
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+# One Renovate run at a time; a queued run waits rather than cancelling.
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: Renovate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Renovate
+        uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_PLATFORM_COMMIT: enabled
+          # Both are global-only options, so they cannot live in
+          # .github/renovate.json5: the config is committed, so never open an
+          # onboarding PR, and refuse to run if the config goes missing rather
+          # than silently doing nothing.
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+          LOG_LEVEL: info
+          # .npmrc sets engine-strict, and npm validates the engines of the
+          # lockfile it is about to rewrite — which refuses every Node bump.
+          # Renovate only needs the lockfile updated; CI still enforces engines.
+          RENOVATE_CUSTOM_ENV_VARIABLES: '{"npm_config_engine_strict":"false"}'
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # Pinned by digest: the action's default is a moving major tag, and
+          # this container holds a contents-write token.
+          renovate-image: ghcr.io/renovatebot/renovate:45.57.3@sha256:d45927a3c39596a607d78a758bbf3aaa65689d1e7f9da6dd7782e3361c320cf9
+
+      # See note 1 at the top. Skip a branch whose head commit already has a
+      # green Tests run, so a settled pull request is not re-dispatched every
+      # Renovate run.
+      - name: Start checks on Renovate pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr list --state open --limit 100 \
+            --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("renovate/")) | "\(.number) \(.headRefName) \(.headRefOid)"' |
+          while read -r number branch sha; do
+            green=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name == "Tests" and .conclusion == "success")] | length')
+            if [ "$green" = "0" ]; then
+              echo "dispatching checks for #${number} (${branch})"
+              gh workflow run ci.yml --ref "$branch"
+              gh workflow run privacy-scan.yml --ref "$branch"
+            else
+              echo "#${number} (${branch}) already has a green Tests run"
+            fi
+          done

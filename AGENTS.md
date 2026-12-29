@@ -54,26 +54,42 @@ symlinking, drifts versions). [`.npmrc`](.npmrc): `engine-strict` + `save-exact`
 (no-caret).
 
 Dependency updates run through **Renovate**, configured in
-[`renovate.json5`](renovate.json5) and validated with
-`npx --yes --package renovate renovate-config-validator`. Renovate is a GitHub App and must be installed
-on the org — without it the config is inert. Its control surface is the
-`Dependency Dashboard` issue (`:dependencyDashboard`, pulled in by
-`config:recommended`): it lists every pending update and lets you trigger any one
-immediately, on top of the quarterly schedule (`schedule:quarterly` = `* * 1 */3 *` =
-the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates are opt-in**
-via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
+[`.github/renovate.json5`](.github/renovate.json5) and run by
+[`.github/workflows/renovate.yml`](.github/workflows/renovate.yml) on weekdays. It is
+**self-hosted**: the job uses its own `GITHUB_TOKEN`, so there is no App or PAT to mint.
+The hosted Renovate App must **not** also be installed on the repo — both would write the
+same dashboard issue and `renovate/*` branches. Validate the config with
+`npx --yes --package renovate renovate-config-validator`.
+
+Three `GITHUB_TOKEN` consequences are load-bearing, and each is commented at its site:
+
+- A PR created with `GITHUB_TOKEN` gets its `pull_request` runs in an **approval-required
+  state**, so the required checks would never start on their own. The workflow's final
+  step dispatches `ci.yml` and `privacy-scan.yml` for each open `renovate/*` branch
+  instead (`workflow_dispatch` is exempt from that rule). Both workflows are safe to
+  dispatch — neither reads PR context.
+- It cannot carry the `workflows` permission, so Renovate cannot push changes under
+  `.github/workflows/**`; those action pins are excluded and bumped by hand. Composite
+  actions in `.github/actions/**` stay managed.
+- It cannot read Dependabot alerts, so `osvVulnerabilityAlerts` is the security-PR source.
+
+Renovate's control surface is the `Dependency Dashboard` issue (`:dependencyDashboard`,
+pulled in by `config:recommended`): it lists every pending update and lets you trigger
+any one immediately, on top of the quarterly schedule (`schedule:quarterly` =
+`* * 1 */3 *` = the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates
+are opt-in** via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
 automatically inside the window. Renovate regenerates `package-lock.json` inside the
 same PR, so the npm-workspaces/single-lockfile breakage Dependabot produced (`npm ci`
 EUSAGE; PRs #151/#157/#199/#202) no longer happens — individual bumps land green. Root
 npm updates are otherwise ungrouped, except where `config:recommended`'s ecosystem
 groups (monorepos, `@vitest/*`, …) combine siblings; `scripts/migrate` and
-`github-actions` are grouped. `ignorePaths` is overridden in `renovate.json5` so the
+`github-actions` are grouped. `ignorePaths` is overridden in `.github/renovate.json5` so the
 byte-for-byte mirror at `iac/environment/tests/unit/stamp-fixture` moves with the stamp
 module it copies — CI diffs the two (`Check stamp fixture sync`), so leaving the fixture
-ignored (as `config:recommended` does by default) would turn every provider bump red. `@types/node` majors stay disabled — bump it by hand with
-the Node runtime (rationale in the rule's comment). Vulnerability fixes come from
-Renovate's GitHub vulnerability-alert integration and raise PRs immediately, outside
-the quarterly window (this repo has Dependabot *security* updates disabled).
+ignored (as `config:recommended` does by default) would turn every provider bump red.
+`@types/node` majors stay disabled — bump it by hand with the Node runtime (rationale in
+the rule's comment). Security fixes come from OSV and are raised immediately, outside the
+quarterly window.
 
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
 own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips it,
