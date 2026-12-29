@@ -18,6 +18,9 @@
  * lib/roundTransitions.ts — the handlers below are one-liners over
  * `applyRoundWrite`, each carrying only its own hooks; the
  * brief/PureTrack/PDF/email/scoring helpers the hooks share live here too.
+ * The eight transition path segments above come from `@bccweb/types`
+ * `ROUND_WORKFLOW`; this list is human-readable documentation, not a second
+ * source of truth.
  */
 
 import {
@@ -39,7 +42,12 @@ import type {
   BriefTeamEntry,
   BriefVersion,
 } from "@bccweb/types";
-import { normalizeStatus, isRosterFrozen, rosterFrozenReason } from "@bccweb/types";
+import {
+  ROUND_WORKFLOW,
+  normalizeStatus,
+  isRosterFrozen,
+  rosterFrozenReason,
+} from "@bccweb/types";
 import {
   BriefSchema,
   ConfigSchema,
@@ -1152,55 +1160,55 @@ app.http("updateRound", {
 app.http("confirmRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/confirm",
+  route: `rounds/{id}/${ROUND_WORKFLOW.confirm.segment}`,
   handler: withErrorHandler(confirmRound),
 });
 
 app.http("briefCompleteRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/brief-complete",
+  route: `rounds/{id}/${ROUND_WORKFLOW.briefComplete.segment}`,
   handler: withErrorHandler(briefCompleteRound),
 });
 
 app.http("reopenBrief", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/reopen",
+  route: `rounds/{id}/${ROUND_WORKFLOW.reopen.segment}`,
   handler: withErrorHandler(reopenBrief),
 });
 
 app.http("lockRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/lock",
+  route: `rounds/{id}/${ROUND_WORKFLOW.lock.segment}`,
   handler: withErrorHandler(lockRound),
 });
 
 app.http("unlockRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/unlock",
+  route: `rounds/{id}/${ROUND_WORKFLOW.unlock.segment}`,
   handler: withErrorHandler(unlockRound),
 });
 
 app.http("cancelRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/cancel",
+  route: `rounds/{id}/${ROUND_WORKFLOW.cancel.segment}`,
   handler: withErrorHandler(cancelRound),
 });
 
 app.http("uncancelRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/uncancel",
+  route: `rounds/{id}/${ROUND_WORKFLOW.uncancel.segment}`,
   handler: withErrorHandler(uncancelRound),
 });
 
 app.http("completeRound", {
   methods: ["POST"],
   authLevel: "anonymous",
-  route: "rounds/{id}/complete",
+  route: `rounds/{id}/${ROUND_WORKFLOW.complete.segment}`,
   handler: withErrorHandler(completeRound),
 });
