@@ -138,8 +138,11 @@ export async function readBlob(blobClient: BlobClient): Promise<unknown> {
  * Optionally pass a leaseId to write under an active blob lease.
  *
  * Pass `options.ifNoneMatch = "*"` to perform an atomic create-only write —
- * Azure returns HTTP 409 (BlobAlreadyExists) if the blob already exists, which
- * the caller can catch and treat as a no-op (don't overwrite).
+ * storage returns HTTP 409 (BlobAlreadyExists) if the blob exists unleased, or
+ * HTTP 412 (LeaseIdMissing / precondition failed) if it exists under an active
+ * lease, because the lease is validated before If-None-Match. Both mean the blob
+ * already exists, so the caller can catch either and treat it as a no-op (don't
+ * overwrite).
  */
 export async function writeBlob<T>(
   path: string,
@@ -165,8 +168,11 @@ export async function writeBlob<T>(
  * Optionally pass a leaseId to write under an active blob lease.
  *
  * Pass `options.ifNoneMatch = "*"` to perform an atomic create-only write —
- * Azure returns HTTP 409 (BlobAlreadyExists) if the blob already exists, which
- * the caller can catch and treat as a no-op (don't overwrite).
+ * storage returns HTTP 409 (BlobAlreadyExists) if the blob exists unleased, or
+ * HTTP 412 (LeaseIdMissing / precondition failed) if it exists under an active
+ * lease, because the lease is validated before If-None-Match. Both mean the blob
+ * already exists, so the caller can catch either and treat it as a no-op (don't
+ * overwrite).
  */
 export async function writePrivateBlob<T>(
   path: string,
@@ -197,9 +203,11 @@ export async function ensureJsonIndexBlob(
     });
   } catch (err) {
     const statusCode = (err as { statusCode?: number }).statusCode;
-    // 409/412 ⇒ blob already exists (create-only ifNoneMatch:"*" conflict);
-    // real Azure returns 409 (issue #27), Azurite likewise — both are no-ops.
-    // Every other error (incl. no statusCode: network/403/500) MUST propagate.
+    // 409/412 ⇒ blob already exists (create-only ifNoneMatch:"*" conflict):
+    // 409 BlobAlreadyExists when unleased, 412 LeaseIdMissing when leased
+    // (lease validation precedes If-None-Match; Azure, and Azurite >= 3.38,
+    // azurite#2637). Both are no-ops. Every other error (incl. no statusCode:
+    // network/403/500) MUST propagate.
     if (statusCode === 409 || statusCode === 412) return;
     throw err;
   }
@@ -217,9 +225,11 @@ export async function ensurePrivateJsonIndexBlob(
     });
   } catch (err) {
     const statusCode = (err as { statusCode?: number }).statusCode;
-    // 409/412 ⇒ blob already exists (create-only ifNoneMatch:"*" conflict);
-    // real Azure returns 409 (issue #27), Azurite likewise — both are no-ops.
-    // Every other error (incl. no statusCode: network/403/500) MUST propagate.
+    // 409/412 ⇒ blob already exists (create-only ifNoneMatch:"*" conflict):
+    // 409 BlobAlreadyExists when unleased, 412 LeaseIdMissing when leased
+    // (lease validation precedes If-None-Match; Azure, and Azurite >= 3.38,
+    // azurite#2637). Both are no-ops. Every other error (incl. no statusCode:
+    // network/403/500) MUST propagate.
     if (statusCode === 409 || statusCode === 412) return;
     throw err;
   }
