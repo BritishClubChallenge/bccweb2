@@ -124,11 +124,21 @@
       matchDepNames: ["node", "@types/node"],
       groupName: "node",
     },
-    // Same for npm: `.mise.toml` pins it exactly while engines.npm is a floor, so
-    // bumping one alone leaves engine-strict failing on the next install.
+    // Same for npm: `.mise.toml` and engines.npm both pin it, so bumping one alone
+    // leaves engine-strict failing on the next install.
     {
       matchDepNames: ["npm"],
       groupName: "npm",
+    },
+    // vitest, @vitest/coverage-v8 and @vitest/ui are version-locked to one another
+    // (published from a single monorepo) and declared across three package.json
+    // files, so they must move as one: a mismatched peer is an ERESOLVE, not a
+    // warning. This does NOT cover a security PR — vulnerabilityAlerts.groupName
+    // defaults to null, so an advisory on one of them always arrives alone. That is
+    // why the vitest advisory on #321 had to be bumped by hand.
+    {
+      matchPackageNames: ["vitest", "@vitest/**"],
+      groupName: "vitest",
     },
 
     // ── @types/node stays tied to the pinned Node runtime ────────────────────
