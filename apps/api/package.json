@@ -25,7 +25,7 @@
     "@sparticuz/chromium": "149.0.0",
     "applicationinsights": "3.16.0",
     "bcryptjs": "3.0.3",
-    "handlebars": "4.7.9",
+    "handlebars": "4.7.10",
     "igc-parser": "2.0.0",
     "igc-xc-score": "1.8.0",
     "isomorphic-dompurify": "3.18.0",
