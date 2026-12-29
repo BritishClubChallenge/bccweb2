@@ -68,6 +68,12 @@ url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-darwin-x64.tar.gz"
 checksum = "sha256:edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56"
 url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-win-x64.zip"
 
+[[tools."npm:npm"]]
+version = "11.13.0"
+aube = { path = ".mise/locks/npm-npm/11.13.0", digest = "sha256:0ac7ebe9358f8fa9322dfcc38d315800127558829e6532de151270fad14c5bf1" }
+backend = "npm:npm"
+specifiers = ["11.13.0"]
+
 [[tools."npm:typescript-language-server"]]
 version = "5.3.0"
 aube = { path = ".mise/locks/npm-typescript-language-server/5.3.0", digest = "sha256:6eaabf30ca08f5112e18b0edca76cac5ebb2a8635a78ba492231848f78d57c2d" }

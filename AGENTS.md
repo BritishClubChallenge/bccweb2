@@ -40,10 +40,20 @@ Node 24.16.0, Terraform 1.17.3 (`.mise.toml`; all `iac/` roots/modules pin
 `required_version = "~> 1.11"`; Terraform is provisioned by mise in CI via the
 `./.github/actions/setup-node-mise` composite — there is no `hashicorp/setup-terraform`
 step anywhere in this repo), `azure-functions-core-tools`
-4.12.0, npm 11 (ships with Node 24). Every `.mise.toml` tool is an **exact pin**
-(matching `.npmrc`'s `save-exact`), so each bump is a reviewable PR. `mise install`
-brings them up, and `mise.lock` records the resolved versions with checksums, so CI
-installs them `--locked`.
+4.12.0, npm 11.13.0 (pinned explicitly rather than inherited from Node's bundle, so the
+version we actually run is visible and Renovate can track it). Every `.mise.toml` tool is
+an **exact pin** (matching `.npmrc`'s `save-exact`), so each bump is a reviewable PR.
+`mise install` brings them up, and `mise.lock` records the resolved versions with
+checksums, so CI installs them `--locked`.
+
+Every npm project here declares **exact** `engines` (mirroring `.mise.toml`) **and**
+enables `engine-strict`, so a mismatched toolchain fails the install instead of silently
+resolving a different dependency tree. The root [`package.json`](package.json) pairs with
+[`.npmrc`](.npmrc), and `scripts/migrate/` has its own pair — npm does **not** read a
+parent directory's `.npmrc`, so the standalone package ran without either until it got
+its own. Exactness is maintainable because `engines.node` is grouped with the mise `node`
+pin and `engines.npm` with the mise `npm` pin (see below), so a patch bump edits them
+together in one PR.
 
 ## Dependency management
 
@@ -90,7 +100,10 @@ byte-for-byte mirror at `iac/environment/tests/unit/stamp-fixture` moves with th
 module it copies — CI diffs the two (`Check stamp fixture sync`), so leaving the fixture
 ignored (as `config:recommended` does by default) would turn every provider bump red.
 `@types/node` majors stay disabled — bump it by hand with the Node runtime (rationale in
-the rule's comment). Security fixes come from OSV and are raised immediately, outside the
+the rule's comment). The mise `node` pin, `engines.node` and `@types/node` are grouped as
+`node`, and the mise `npm` pin with `engines.npm` as `npm`, so a runtime and its
+declarations cannot be merged out of step (`group:nodeJs` only labels those "Node.js"; it
+sets no group name). Security fixes come from OSV and are raised immediately, outside the
 quarterly window.
 
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
