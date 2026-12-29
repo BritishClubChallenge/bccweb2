@@ -53,9 +53,12 @@ unless genuinely shared — page-local state/effects live inside the page.
 
 ## lib/ — gateways + small utils
 
-`api.ts` (`get/post/put/delete/deleteJson`, `ApiError`, auto token refresh w/ single-flight
-lock), `blobClient.ts` (public reader behind `useBlob`), `sanitize.ts` (HTML sanitizer for
-sign-to-fly wording), `telemetry.ts` (PII redaction + RUM stub), `terms.ts` (T&Cs version).
+`api.ts` (`get/post/put/delete/deleteJson`, `ApiError` incl. its parsed `.body`, auto token
+refresh w/ single-flight lock), `blobClient.ts` (public reader behind `useBlob`), `sanitize.ts`
+(HTML sanitizer for sign-to-fly wording), `telemetry.ts` (PII redaction + RUM stub), `terms.ts`
+(T&Cs version). Round-gate 409s are parsed in
+[`pages/rounds/roundGateFailure.ts`](pages/rounds/roundGateFailure.ts) (kept out of `api.ts`
+because several page tests mock `lib/api.js` wholesale).
 **All mutations go through `api.ts`** — except multipart uploads (raw `fetch` + `FormData`:
 `pages/rounds/RoundBriefForm.tsx` for brief images, `pages/rounds/components/IgcUploadButton.tsx` for tracklogs).
 

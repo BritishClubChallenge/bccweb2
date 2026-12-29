@@ -72,9 +72,14 @@ don't re-read the source.
 
 ## http.ts
 
-- `HttpError(status,code,detail?,headers?)`, `BlobShapeError(path,schemaName,issues)`.
-- `withErrorHandler(handler)` — `HttpError`→`{error,code,requestId,detail?}`,
+- `HttpError(status,code,detail?,headers?,extensions?)`, `BlobShapeError(path,schemaName,issues)`.
+- `withErrorHandler(handler)` — `HttpError`→`{error,code,requestId,detail?,\...extensions}`,
   `BlobShapeError`→`500 DATA_SHAPE_INVALID`, else generic 500. Any returned `status>=400` is normalized too.
+- `extensions` keys are spread into the thrown-error body only after the reserved keys
+  `error`/`code`/`requestId`/`detail` are dropped (type-level `never` + a runtime filter), so a
+  caller can never spoof the standard fields. Carry extensions only on a thrown `HttpError`,
+  never on a returned `status>=400` body; type the shape per code in `@bccweb/types` (e.g. the
+  round-gate `slots`).
 
 ## auth.ts / authHelpers.ts
 
@@ -125,13 +130,15 @@ don't re-read the source.
 
 ## roundGates.ts — round-lifecycle 409 helpers
 
-- `findUnaccountedSlots(round)` — Filled slots with `accountedFor !== true`; backs
+- `findUnaccountedSlots(round)` — the `RoundGateSlot[]` of Filled slots with
+  `accountedFor !== true` (with `teamId`, in team-then-slot order); backs
   `completeRound`'s `409 PILOTS_NOT_ACCOUNTED_FOR` gate. Counts null-`pilotId` and
   `noScore` slots (a physical-presence check, unlike `SignToFlyResolution.unsignedSlots`).
-- `formatSlotRefs(slots)` — renders `Team #place (pilotId)` joined by `"; "`;
-  shared by that gate and `lockRound`'s `SIGNATURES_INCOMPLETE` detail so both
-  read identically. `SignToFlyResolution.unsignedSlots` lives in `signTofly/resolution.ts`
-  (it needs the brief + ledger); only the round-only scan and the formatter live here.
+- `roundGateError(code, slots)` — builds the `409` for a shared gate code: count-only
+  `detail` plus `slots: RoundGateSlot[]` in `extensions`. Shared by both gate throws so the
+  bodies read identically; `code` and the slot type come from `@bccweb/types`.
+  `SignToFlyResolution.unsignedSlots` lives in `signTofly/resolution.ts` (it needs the brief +
+  ledger); only the round-only scan and the error builder live here.
 
 ## roundRecord.ts — the round record store
 
