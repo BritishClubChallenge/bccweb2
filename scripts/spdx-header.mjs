@@ -53,7 +53,8 @@ const BLOCK_CSS = { kind: "block", open: "/* ", close: " */" };
 // always wins over a shorter one it contains — e.g. `.tfvars.example` before
 // `.tfvars` before `.tf` (all `#`), and `.backend.hcl` / `.tftest.hcl` fall
 // through to the `.hcl` rule. Anything not listed here is out of scope (null):
-// JSON / .md / extensionless files are never stamped.
+// JSON / .md / extensionless files are never stamped. `.json5` IS listed: unlike
+// plain JSON it supports `//` comments (e.g. renovate.json5).
 const SUFFIX_STYLES = [
   [".tfvars.example", LINE_HASH],
   [".tfvars", LINE_HASH],
@@ -64,6 +65,7 @@ const SUFFIX_STYLES = [
   [".cts", LINE_SLASH],
   [".mjs", LINE_SLASH],
   [".cjs", LINE_SLASH],
+  [".json5", LINE_SLASH],
   [".hcl", LINE_HASH],
   [".yml", LINE_HASH],
   [".css", BLOCK_CSS],

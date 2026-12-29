@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 British Club Challenge authors
+// SPDX-License-Identifier: MPL-2.0
+//
+// Renovate — dependency updates for the whole workspace graph.
+// Replaced Dependabot; see AGENTS.md "Dependency management".
+//
+// Renovate is a GitHub App: it must be installed on the BritishClubChallenge org
+// (https://github.com/apps/renovate) before this file does anything at all.
+//
+// Schedule: `schedule:quarterly` is `* * 1 */3 *` — the 1st of Jan/Apr/Jul/Oct,
+// the cadence the old .github/dependabot.yml used. The window is a floor, not a
+// ceiling: the Dependency Dashboard issue (enabled by `config:recommended`) lists
+// every pending update and lets you trigger any one of them immediately by
+// ticking its checkbox.
+//
+// Major updates are opt-in via that same dashboard: `:approveMajorUpdates` keeps
+// them off the PR list until someone ticks them.
+//
+// Unlike Dependabot, Renovate regenerates package-lock.json within the same PR,
+// so the npm-workspaces/single-lockfile updates that Dependabot produced out of
+// sync (`npm ci` EUSAGE; PRs #151/#157/#199/#202) are no longer a thing.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  extends: [
+    "config:recommended", // Dependency Dashboard, semantic commits, ecosystem groups
+    "schedule:quarterly", // 1st of Jan/Apr/Jul/Oct — the Dependabot cadence
+    ":approveMajorUpdates", // majors wait for a tick on the dashboard
+    ":configMigration", // let Renovate PR its own config forward
+  ],
+
+  timezone: "Europe/London",
+
+  // `build(deps): bump …` / `ci(deps): bump …`, matching the repo's history.
+  // config:recommended would otherwise default to `chore` / `fix`.
+  commitMessageAction: "bump",
+
+  // Dependabot's open-pull-requests-limit was 10; keep that ceiling. Drop the
+  // default 2-PR/hour throttle so the dashboard can drain a quarterly batch.
+  prConcurrentLimit: 10,
+  prHourlyLimit: 0,
+
+  // Refresh the lockfiles (root npm workspaces + scripts/migrate) each quarter.
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["* * 1 */3 *"],
+  },
+
+  packageRules: [
+    // ── Commit scopes, mirroring the pre-Renovate history ────────────────────
+    {
+      matchManagers: ["npm"],
+      matchDepTypes: ["dependencies"],
+      semanticCommitType: "build",
+      semanticCommitScope: "deps",
+    },
+    {
+      matchManagers: ["npm"],
+      matchDepTypes: ["devDependencies"],
+      semanticCommitType: "build",
+      semanticCommitScope: "deps-dev",
+    },
+    {
+      // mise-managed toolchain — .mise.toml plus the committed mise.lock
+      matchManagers: ["mise"],
+      semanticCommitType: "build",
+      semanticCommitScope: "deps",
+    },
+    {
+      matchManagers: ["github-actions"],
+      semanticCommitType: "ci",
+      semanticCommitScope: "deps",
+    },
+
+    // ── Grouping ─────────────────────────────────────────────────────────────
+    // scripts/migrate is a standalone package with its own lockfile, outside
+    // the npm workspaces (it pulls `mssql` and is never deployed).
+    {
+      matchManagers: ["npm"],
+      matchFileNames: ["scripts/migrate/**"],
+      groupName: "migrate dependencies",
+    },
+    // Workflows pin actions by commit SHA; bump them together.
+    {
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+
+    // ── @types/node stays tied to the pinned Node runtime ────────────────────
+    // A @types/node major describes APIs the pinned Node host does not have: it
+    // type-checks green and can fail at runtime. Bump it by hand together with
+    // .mise.toml's `node` and package.json's `engines`, then delete this rule.
+    // (Carried over verbatim from the Dependabot config.)
+    {
+      matchManagers: ["npm"],
+      matchPackageNames: ["@types/node"],
+      matchUpdateTypes: ["major"],
+      enabled: false,
+    },
+  ],
+}

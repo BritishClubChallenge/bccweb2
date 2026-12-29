@@ -34,7 +34,16 @@ const CSS = { kind: "block", open: "/* ", close: " */" };
 // ─── isInScope ────────────────────────────────────────────────────────────────
 
 test("isInScope: // style for JS/TS-family suffixes", () => {
-  for (const f of ["foo.ts", "a.tsx", "b.mts", "c.cts", "d.js", "e.mjs", "f.cjs"]) {
+  for (const f of [
+    "foo.ts",
+    "a.tsx",
+    "b.mts",
+    "c.cts",
+    "d.js",
+    "e.mjs",
+    "f.cjs",
+    "renovate.json5",
+  ]) {
     const style = isInScope(f);
     assert.equal(style?.kind, "line", `${f} should be a line style`);
     assert.equal(style?.prefix, "// ", `${f} should use the // prefix`);

@@ -7,3 +7,7 @@ azure-functions-core-tools = "4.12.0"
 
 [settings]
 experimental = true
+# Keep the committed mise.lock in step with the [tools] pins above. `mise install`
+# (and `jdx/mise-action`, which adds --locked once mise.lock exists) then resolves
+# the exact versions recorded there instead of re-resolving the ranges.
+lockfile = true
