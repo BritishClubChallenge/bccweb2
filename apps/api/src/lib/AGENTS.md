@@ -136,9 +136,25 @@ don't re-read the source.
   `noScore` slots (a physical-presence check, unlike `SignToFlyResolution.unsignedSlots`).
 - `roundGateError(code, slots)` — builds the `409` for a shared gate code: count-only
   `detail` plus `slots: RoundGateSlot[]` in `extensions`. Shared by both gate throws so the
-  bodies read identically; `code` and the slot type come from `@bccweb/types`.
+  bodies read identically; `code` (`ROUND_GATE_CODES`) and the slot type come from
+  `@bccweb/types`, where the web reads the same values. The round view's `RoundGateState` /
+  `RoundView` contract lives in the same package and is produced by `roundGateState.ts`.
   `SignToFlyResolution.unsignedSlots` lives in `signTofly/resolution.ts` (it needs the brief +
   ledger); only the round-only scan and the error builder live here.
+
+## roundGateState.ts — the round view's gate state
+
+- `computeRoundGateState(round)` — the manager-only `gateState` on `GET /api/rounds/{id}`
+  (`RoundGateState` from `@bccweb/types`): `{ lock, complete }`, each a
+  `RoundGateFailure | null`. Derived from the SAME predicates the handlers enforce — `lock`
+  from `readRoundSignatureLedger(round.id).resolveAgainst(brief).unsignedSlots(round)`
+  (never `slot.signToFly`, which is materialized asynchronously) and `complete` from
+  `findUnaccountedSlots(round)`. Each entry is computed only when
+  `availableRoundActions(round.status)` offers that action, and is `null` when the gate would
+  pass or the action is not offered. A brief/ledger read failure degrades that entry to
+  `null` with one `console.error`; the view still answers 200. `rounds.ts` exposes it to
+  `canManageRound` callers only, so the view and the handlers share one predicate; the
+  handlers stay authoritative — a stale view still gets the structured 409 on click.
 
 ## roundRecord.ts — the round record store
 
@@ -425,9 +441,10 @@ don't re-read the source.
   `isSigned`, `unsignedSlots`, `applyTo`, `demoteSuperseded`). Legacy signatures
   (`briefVersion === null`) are ignored. The latest signature per occupancy follows one total
   order: higher `briefVersion` wins, then later `signedAt` (null lowest), then higher `id`.
-  Four consumers route through it so the flags and gates cannot drift: the lock gate
+  Five consumers route through it so the flags and gates cannot drift: the lock gate
   (`unsignedSlots` + `applyTo`), brief-complete including `dryRun` (`demoteSuperseded`), the
-  reflect job (`applyTo`) and self-unregistration (`hasSignedAnyVersion` only). Two
+  reflect job (`applyTo`), self-unregistration (`hasSignedAnyVersion` only) and the round-view
+  gate state (`roundGateState.ts`, `unsignedSlots` only). Two
   loaders: `readRoundSignatureLedger(roundId)` (round-wide) and
   `readOccupancySignatureLedger(...)` (occupancy-scoped). Neither lists blobs itself.
 - `reflect.ts` — `reflectRoundSignToFly(roundId)` leases the round, reads the ledger inside the

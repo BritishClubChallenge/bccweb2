@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
+
+import type { RoundGateState } from "./roundGates.js";
+
 // ─── Primitives & Enums ──────────────────────────────────────────────────────
 
 export type UserRole = "Admin" | "RoundsCoord" | "Pilot";
@@ -67,6 +70,7 @@ export type {
   RoundGateCode,
   RoundGateSlot,
   RoundGateFailure,
+  RoundGateState,
 } from "./roundGates.js";
 
 export const PILOT_SLOT_STATUSES = ["Empty", "Filled"] as const;
@@ -576,6 +580,15 @@ export interface Round {
    * `maxPilotScoreInRound`, `maxTeamScore`, `maxPointsForRound` — legacy
    * `BaseController.cs:2330,2384,2465`). Private-only; absent until scored. */
   scoring?: RoundScoringSnapshot;
+}
+
+/**
+ * `GET /api/rounds/{id}` response for a caller who can manage the round — the
+ * round plus the gate state for its offered lifecycle actions. Absent for other
+ * callers, who receive the bare `Round`.
+ */
+export interface RoundView extends Round {
+  readonly gateState?: RoundGateState;
 }
 
 export type RescoreJobStatus =

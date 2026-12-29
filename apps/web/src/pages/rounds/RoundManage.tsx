@@ -3,7 +3,7 @@
 import { useState, useCallback, useEffect } from "react";
 import { Link, useParams } from "react-router";
 import type {
-  Round,
+  RoundView,
   PilotSummary,
   ClubSummary,
   ClubTeamSummary,
@@ -28,7 +28,7 @@ export default function RoundManage() {
   const { id } = useParams<{ id: string }>();
   const { identity, loading: authLoading } = useAuth();
 
-  const [round, setRound] = useState<Round | null>(null);
+  const [round, setRound] = useState<RoundView | null>(null);
   const [roundLoading, setRoundLoading] = useState(true);
   const [roundError, setRoundError] = useState<Error | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -50,7 +50,7 @@ export default function RoundManage() {
   const loadRound = useCallback(async () => {
     if (!id) return;
     try {
-      const r = await api.get<Round>(`rounds/${id}`);
+      const r = await api.get<RoundView>(`rounds/${id}`);
       setRound(r);
       setRoundError(null);
       setNotFound(false);
@@ -72,7 +72,7 @@ export default function RoundManage() {
     setNotFound(false);
 
     api
-      .get<Round>(`rounds/${id}`)
+      .get<RoundView>(`rounds/${id}`)
       .then((data) => {
         if (!cancelled) {
           setRound(data);
@@ -241,6 +241,7 @@ export default function RoundManage() {
         actionBusy={actionBusy}
         actionErr={actionErr}
         pilotsIndex={pilotsIndex ?? null}
+        gateState={r.gateState}
         confirmModal={confirmModal}
         setActionErr={setActionErr}
         setActionBusy={setActionBusy}
