@@ -34,7 +34,7 @@ import { mutateRoundRetry, readRound } from "../lib/roundRecord.js";
 
 async function setTeamCaptain(
   req: HttpRequest,
-  _ctx: InvocationContext,
+  ctx: InvocationContext,
 ): Promise<HttpResponseInit> {
   const caller = await getCallerIdentity(req);
   if (!caller) return unauthorizedResponse();
@@ -121,6 +121,9 @@ async function setTeamCaptain(
     updatedTeam = mutation.result;
   } catch (err: unknown) {
     if (err instanceof HttpError) throw err;
+    // `withErrorHandler` only logs non-HttpError throws; log the original
+    // storage/lease failure before wrapping it so the diagnostics survive.
+    ctx.error(err instanceof Error ? err.stack ?? err.message : err);
     throw new HttpError(500, "INTERNAL");
   }
 

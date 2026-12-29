@@ -36,8 +36,8 @@ type ApplyResult =
 
 type PoisonOutcome =
   | { readonly kind: "stale" }
-  | { readonly kind: "unchanged"; readonly failed: boolean }
-  | { readonly kind: "committed"; readonly failed: true };
+  | { readonly kind: "unchanged"; readonly failed: boolean; readonly round: Round }
+  | { readonly kind: "committed"; readonly failed: true; readonly round: Round };
 
 type ResolveResult =
   | { readonly kind: "result"; readonly validation: FlightValidation }
@@ -272,10 +272,10 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
           return { kind: "stale" };
         }
         if (flight.validation?.faiStatus === "WORKER_FAILED") {
-          return { kind: "unchanged", failed: true };
+          return { kind: "unchanged", failed: true, round };
         }
         if (flight.validation?.signature !== "pending") {
-          return { kind: "unchanged", failed: false };
+          return { kind: "unchanged", failed: false, round };
         }
         flight.validation = {
           ...flight.validation,
@@ -286,13 +286,17 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
         const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
         Object.assign(raw, scored);
-        return { kind: "committed", failed: true };
+        return { kind: "committed", failed: true, round: scored };
       },
       { commit: (outcome) => outcome.kind === "committed" },
     );
+    // Publish the parsed round for every non-stale outcome: an unchanged
+    // round is never written, so `mutation.round` would still be the raw blob
+    // (in observe mode a schema default such as an omitted `date` would be
+    // missing from the index summary).
     poisonResult = mutation.result.kind === "stale"
       ? null
-      : { round: mutation.round, failed: mutation.result.failed };
+      : { round: mutation.result.round, failed: mutation.result.failed };
   } catch (error: unknown) {
     if (!isNotFound(error)) throw error;
     await deleteValidationResult(job.validationAttemptId);
