@@ -379,7 +379,13 @@ async function ensureRecomputeLockBlob(seasonYear: number): Promise<void> {
     blobHTTPHeaders: { blobContentType: "application/json" },
     conditions: { ifNoneMatch: "*" },
   }).catch((err: unknown) => {
-    if ((err as { statusCode?: number }).statusCode !== 409) throw err;
+    // Both statuses mean the lock blob already exists: 409 BlobAlreadyExists when
+    // it is unleased, or 412 LeaseIdMissing when another host holds its lease
+    // (storage validates the lease before If-None-Match). Contention is handled by
+    // withRecomputeLeaseRetry below, which retries acquireLease on 409/412 —
+    // swallowing the create conflict is what lets us reach it.
+    const statusCode = (err as { statusCode?: number }).statusCode;
+    if (statusCode !== 409 && statusCode !== 412) throw err;
   });
 }
 
