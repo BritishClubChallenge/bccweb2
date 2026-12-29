@@ -7,7 +7,7 @@ import type {
   BlockBlobClient,
 } from "@azure/storage-blob";
 import { getTelemetryClient } from "./telemetry.js";
-import { HttpError } from "./http.js";
+import { assertSafeBlobPath } from "./blobPath.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 import {
   getBlobServiceClient,
@@ -74,25 +74,15 @@ function getPrivateContainer(): ContainerClient {
 // SECURITY: the Azure SDK resolves `..` segments in blob names, so a request-derived
 // path segment is a traversal sink (cross-blob read oracle + foreign-blob write), and
 // any other character outside the safe set is equally unaccounted-for. Invariant: every
-// USER-INPUT-DERIVED path funnels through the four client accessors below, so this one
-// guard neutralises traversal and enforces the per-segment charset for all such sinks;
-// handlers still validate ids too. The eight documented raw-container seams (puretrack,
-// puretrackGroups, clubs, seasonClubs, signTofly/wording, signTofly/ledger prefix
-// listing, auditLog, admin config) intentionally bypass these accessors because none of
-// them interpolates user input into a path. Note: `.` and `..` satisfy the charset class
-// below (dots are in it), so the explicit dot-segment checks stay load-bearing — do not
-// fold them into the regex.
-export function assertSafeBlobPath(path: string): void {
-  const unsafe =
-    path.length === 0 ||
-    path.includes("\\") ||
-    /[\u0000-\u001f\u007f]/.test(path) ||
-    path.split("/").some((seg) => seg === "" || seg === "." || seg === "..") ||
-    path.split("/").some((seg) => !/^[A-Za-z0-9._-]+$/.test(seg));
-  if (unsafe) {
-    throw new HttpError(400, "INVALID_BLOB_PATH", "Invalid blob path");
-  }
-}
+// USER-INPUT-DERIVED path funnels through the four client accessors below, so the shared
+// guard (`blobPath.ts`) neutralises traversal and enforces the per-segment charset for
+// all such sinks; handlers still validate ids too. The eight documented raw-container
+// seams (puretrack, puretrackGroups, clubs, seasonClubs, signTofly/wording,
+// signTofly/ledger prefix listing, auditLog, admin config) intentionally bypass these
+// accessors because none of them interpolates user input into a path. Note: `.` and `..`
+// satisfy the charset class (dots are in it), so the explicit dot-segment checks stay
+// load-bearing — do not fold them into the regex.
+export { assertSafeBlobPath } from "./blobPath.js";
 
 // ─── Public container accessors ──────────────────────────────────────────────
 
