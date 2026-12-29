@@ -202,14 +202,6 @@ async function call(
   return invoke(handler, req);
 }
 
-// Silence the unused scaffolding warnings for helpers later todos consume.
-void bytes;
-void etag;
-void UNAUTHORIZED;
-void SCOPE_FORBIDDEN;
-void NOT_FOUND;
-void INVALID_BLOB_PATH;
-
 beforeEach(() => {
   roundWriteControl.failRoundWrites = false;
   resetAllBuckets();
@@ -232,49 +224,16 @@ describe("round write handlers delegate to applyRoundWrite (issue 277)", () => {
 
 // ─── (b) The ROUND_WRITES table rows ──────────────────────────────────────────
 
-describe("ROUND_WRITES table rows (issue 277)", () => {
-  it("confirm row", () => {
-    expect(writes?.["confirm"]).toEqual({
-      kind: "transition",
-      from: ["Proposed"],
-      to: "Confirmed",
-      lease: "round",
-      endpoint: "confirmRound",
-      tier: "standard",
-    });
-  });
-
-  it("reopen row", () => {
-    expect(writes?.["reopen"]).toEqual({
-      kind: "transition",
-      from: ["BriefComplete"],
-      to: "Confirmed",
-      lease: "round",
-      endpoint: "reopenBrief",
-      tier: "standard",
-    });
-  });
-
-  it("cancel row", () => {
-    expect(writes?.["cancel"]).toEqual({
-      kind: "transition",
-      from: ["Proposed", "Confirmed"],
-      to: "Cancelled",
-      lease: "round",
-      endpoint: "cancelRound",
-      tier: "standard",
-    });
-  });
-
-  it("uncancel row", () => {
-    expect(writes?.["uncancel"]).toEqual({
-      kind: "transition",
-      from: ["Cancelled"],
-      to: "Proposed",
-      lease: "round",
-      endpoint: "uncancelRound",
-      tier: "standard",
-    });
+// `from`/`to` are pinned once against the shared table by
+// roundWorkflowContract.test.ts; here we pin the API-only machinery beside them.
+describe("ROUND_WRITES table rows carry the API-only fields (issue 277)", () => {
+  it.each([
+    ["confirm", { kind: "transition", lease: "round", endpoint: "confirmRound", tier: "standard" }],
+    ["reopen", { kind: "transition", lease: "round", endpoint: "reopenBrief", tier: "standard" }],
+    ["cancel", { kind: "transition", lease: "round", endpoint: "cancelRound", tier: "standard" }],
+    ["uncancel", { kind: "transition", lease: "round", endpoint: "uncancelRound", tier: "standard" }],
+  ] as const)("%s row", (name, expected) => {
+    expect(writes?.[name]).toMatchObject(expected);
   });
 });
 
