@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
+import { Fragment } from "react";
 import type {
   PilotSummary,
+  RoundGateFailure,
+  RoundGateState,
   RoundStatus,
   RoundWorkflowAction,
 } from "@bccweb/types";
@@ -12,6 +15,20 @@ import { workflowActionPath, workflowActionsFor } from "./roundWorkflowPresentat
 import { RoundGateFailureNotice } from "./RoundGateFailureNotice.js";
 import type { RoundActionError } from "./roundGateFailure.js";
 
+/**
+ * The gate failure that blocks this action, if any. Only `lock` and `complete`
+ * are gate-aware; every other action returns `null` and stays enabled.
+ */
+function gateFailureFor(
+  action: RoundWorkflowAction,
+  gateState: RoundGateState | null | undefined,
+): RoundGateFailure | null {
+  if (!gateState) return null;
+  if (action === "lock") return gateState.lock;
+  if (action === "complete") return gateState.complete;
+  return null;
+}
+
 export function RoundWorkflowActions({
   roundId,
   status,
@@ -20,6 +37,7 @@ export function RoundWorkflowActions({
   actionBusy,
   actionErr,
   pilotsIndex = null,
+  gateState,
   confirmModal,
   setActionErr,
   setActionBusy,
@@ -34,6 +52,7 @@ export function RoundWorkflowActions({
   actionBusy: string | null;
   actionErr: RoundActionError | null;
   pilotsIndex?: PilotSummary[] | null;
+  gateState?: RoundGateState | null;
   confirmModal: { label: string; action: RoundWorkflowAction; count: number } | null;
   setActionErr: (err: string | null) => void;
   setActionBusy: (busy: string | null) => void;
@@ -50,27 +69,37 @@ export function RoundWorkflowActions({
   return (
     <div style={{ ...sectionStyle, display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
       <strong style={{ fontSize: "0.85rem", color: "#555" }}>Actions:</strong>
-      {workflowActions.map(({ action, presentation }) => (
-        <button
-          key={action}
-          disabled={actionBusy !== null}
-          style={btnStyle(presentation.color, presentation.bg)}
-          onClick={() => {
-            if (presentation.requiresConfirm) {
-              setActionErr(null);
-              setActionBusy(presentation.label);
-              api.post<{ invalidatedSignatureCount: number }>(`${workflowActionPath(roundId, action)}?dryRun=true`)
-                .then(res => setConfirmModal({ action, label: presentation.label, count: res.invalidatedSignatureCount || 0 }))
-                .catch(ex => setActionErr(ex instanceof Error ? ex.message : "Dry run failed"))
-                .finally(() => setActionBusy(null));
-            } else {
-              void runAction(presentation.label, () => api.post(workflowActionPath(roundId, action)));
-            }
-          }}
-        >
-          {actionBusy === presentation.label ? "Working…" : presentation.label}
-        </button>
-      ))}
+      {workflowActions.map(({ action, presentation }) => {
+        const failure = gateFailureFor(action, gateState);
+        return (
+          <Fragment key={action}>
+            <button
+              disabled={actionBusy !== null || failure !== null}
+              aria-describedby={failure !== null ? `round-gate-${action}` : undefined}
+              style={btnStyle(presentation.color, presentation.bg)}
+              onClick={() => {
+                if (presentation.requiresConfirm) {
+                  setActionErr(null);
+                  setActionBusy(presentation.label);
+                  api.post<{ invalidatedSignatureCount: number }>(`${workflowActionPath(roundId, action)}?dryRun=true`)
+                    .then(res => setConfirmModal({ action, label: presentation.label, count: res.invalidatedSignatureCount || 0 }))
+                    .catch(ex => setActionErr(ex instanceof Error ? ex.message : "Dry run failed"))
+                    .finally(() => setActionBusy(null));
+                } else {
+                  void runAction(presentation.label, () => api.post(workflowActionPath(roundId, action)));
+                }
+              }}
+            >
+              {actionBusy === presentation.label ? "Working…" : presentation.label}
+            </button>
+            {failure !== null && (
+              <div id={`round-gate-${action}`} style={{ flexBasis: "100%" }}>
+                <RoundGateFailureNotice failure={failure} pilotsIndex={pilotsIndex ?? null} />
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
       {canOverrideSign && (
         <button
           disabled={actionBusy !== null}
