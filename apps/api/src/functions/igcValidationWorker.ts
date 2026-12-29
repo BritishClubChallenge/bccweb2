@@ -44,6 +44,18 @@ type ResolveResult =
   | { readonly kind: "stale" }
   | { readonly kind: "retryScheduled" };
 
+/**
+ * Replace `target`'s contents with `source` in place. Both record steps below
+ * read the round raw and parse it separately, so a legacy top-level key that
+ * `RoundSchema.parse` stripped would otherwise survive into the record's write:
+ * `writePrivateJson` only strips in `enforce` mode, and observe is the default.
+ */
+function replaceRoundContents(target: Round, source: Round): void {
+  const record = target as unknown as Record<string, unknown>;
+  for (const key of Object.keys(record)) delete record[key];
+  Object.assign(record, source);
+}
+
 function parseJob(message: unknown): IgcValidationJob | null {
   let raw: unknown;
   try {
@@ -179,7 +191,7 @@ async function applyValidationResult(
         const config = await loadConfig();
         const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-        Object.assign(raw, scored);
+        replaceRoundContents(raw, scored);
         return { applied: true };
       },
       { commit: (stepResult) => stepResult.applied },
@@ -285,7 +297,7 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
         const config = await loadConfig();
         const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-        Object.assign(raw, scored);
+        replaceRoundContents(raw, scored);
         return { kind: "committed", failed: true, round: scored };
       },
       { commit: (outcome) => outcome.kind === "committed" },
