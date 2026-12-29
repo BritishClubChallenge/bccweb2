@@ -56,8 +56,14 @@ import { updateRoundsIndex } from "./recompute.js";
 import { assertCanManageRound, isCoord } from "./roundAuth.js";
 import { mutateRound, mutateRoundRenewing, mutateRoundWithBrief, mutateRoundWithBriefOrRestore, mutateRoundWithPureTrackEchoes, readRound } from "./roundRecord.js";
 
-/** The four pure status transitions — a subset of the shared action list. */
-export type RoundTransitionName = "confirm" | "reopen" | "cancel" | "uncancel";
+/**
+ * The four pure status transitions — a subset of the shared action list, derived
+ * so it cannot drift from `ROUND_WORKFLOW_ACTIONS`.
+ */
+export type RoundTransitionName = Extract<
+  RoundWorkflowAction,
+  "confirm" | "reopen" | "cancel" | "uncancel"
+>;
 
 /** Every round write; the executor runs all ten. */
 export type RoundWriteName = RoundWorkflowAction | "create" | "update";
