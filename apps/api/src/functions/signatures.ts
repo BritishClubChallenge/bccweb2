@@ -10,10 +10,9 @@ import {
 import type { Round, RoundBrief } from "@bccweb/types";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
-import { readBriefOrNull } from "../lib/roundBrief.js";
+import { readBriefOrNull, requireFrozenBrief } from "../lib/roundBrief.js";
 import { readRound } from "../lib/roundRecord.js";
 import { getActiveWording } from "../lib/signTofly/wording.js";
-import { computeBriefHash } from "../lib/signTofly/briefVersion.js";
 import {
   buildSignaturePayload,
   listSignaturesForRound,
@@ -82,7 +81,7 @@ async function signOwnSlot(
 
   const [wording, brief] = await Promise.all([
     getActiveWording(),
-    requireFrozenBrief(roundId),
+    readFrozenBrief(roundId),
   ]);
   const briefVersion = brief.version ?? 1;
   const existing = await readSignature(roundId, teamId, placeNum, caller.pilotId, briefVersion);
@@ -162,7 +161,7 @@ async function overrideSlotSignature(
 
   const [wording, brief] = await Promise.all([
     getActiveWording(),
-    requireFrozenBrief(roundId),
+    readFrozenBrief(roundId),
   ]);
   const briefVersion = brief.version ?? 1;
   const existing = await readSignature(roundId, teamId, placeNum, onBehalfOfPilotId, briefVersion);
@@ -259,16 +258,10 @@ async function reflectSignToFly(
 
 // G2: a signature may only attach to a FROZEN, untampered brief — a missing or
 // hash-less brief is BRIEF_REQUIRED (no lazy-create on the signing path), and a
-// `hash` that no longer matches the material content is rejected.
-async function requireFrozenBrief(roundId: string): Promise<RoundBrief> {
-  const brief = await readBriefOrNull(roundId);
-  if (!brief || !brief.hash) {
-    throw new HttpError(409, "BRIEF_REQUIRED", "Round brief must be finalised before signing");
-  }
-  if (computeBriefHash(brief) !== brief.hash) {
-    throw new HttpError(409, "BRIEF_HASH_MISMATCH", "Round brief changed since it was finalised");
-  }
-  return brief;
+// `hash` that no longer matches the material content is rejected; the rule
+// itself lives in lib/roundBrief.ts.
+async function readFrozenBrief(roundId: string): Promise<RoundBrief> {
+  return requireFrozenBrief(await readBriefOrNull(roundId));
 }
 
 function findSlot(round: Round, teamId: string, place: number) {

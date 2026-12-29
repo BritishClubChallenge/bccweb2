@@ -36,11 +36,9 @@ import type {
   Season,
   Site,
   Config,
-  PilotSummary,
   PilotSnapshot,
   RoundBrief,
   BriefTeamEntry,
-  BriefVersion,
 } from "@bccweb/types";
 import {
   ROUND_GATE_CODES,
@@ -53,7 +51,6 @@ import {
   BriefSchema,
   ConfigSchema,
   PilotSchema,
-  PilotSummarySchema,
   RoundSchema,
   SeasonSchema,
   SiteSchema,
@@ -79,15 +76,21 @@ import {
 } from "../lib/puretrackStatus.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
-import { buildInitialBrief, readBriefOrNull } from "../lib/roundBrief.js";
-import { computeBriefHash, MATERIAL_BRIEF_FIELDS } from "../lib/signTofly/briefVersion.js";
+import {
+  assertFrozenBriefIntact,
+  buildBriefTeams,
+  buildInitialBrief,
+  freezeBrief,
+  mergeBriefForLock,
+  readBriefOrNull,
+  requireBriefForFreeze,
+} from "../lib/roundBrief.js";
 import { readRoundSignatureLedger, type SignToFlyResolution, type SignatureLedgerView } from "../lib/signTofly/resolution.js";
 
 // Re-exported for the tests that import the seed builder from this module.
 export { buildInitialBrief };
 
 // Schemas for blobs without dedicated re-exports.
-const PilotSummariesSchema = z.array(PilotSummarySchema);
 const ClubRefSchema = z
   .object({ id: z.string().min(1), name: z.string().min(1) })
   .strip();
@@ -463,49 +466,6 @@ function assertRosterComplete(round: Round, briefTeams: BriefTeamEntry[]): void 
   }
 }
 
-/**
- * Shared count core for brief-complete so the real transaction and its dryRun
- * preview derive `invalidatedSignatureCount` identically. MUTATES `brief`
- * (freeze/version bump) and `round` (sign-to-fly demotion) but performs NO
- * persistence: the real path persists afterwards; the dryRun path MUST pass
- * CLONES so nothing is written. The ledger is resolved AFTER the version
- * bump, so superseded flags are judged against the NEW brief version.
- */
-function freezeBriefAndCountInvalidations(
-  round: Round,
-  brief: RoundBrief,
-  ledger: SignatureLedgerView,
-  briefTeams: BriefTeamEntry[],
-  callerUserId: string,
-): number {
-  const now = new Date().toISOString();
-
-  brief.teams = briefTeams;
-  brief.date = round.date;
-  brief.siteName = round.site.name;
-  brief.organisingClubName = round.organisingClub?.name;
-  brief.pureTrackGroupName = round.pureTrackGroupName;
-  brief.pureTrackGroupSlug = round.pureTrackGroupSlug;
-
-  const newHash = computeBriefHash(brief);
-  if (brief.hash === undefined) {
-    brief.hash = newHash;
-  } else if (brief.hash !== newHash) {
-    const archived: BriefVersion = {
-      version: brief.version ?? 1,
-      hash: brief.hash,
-      createdAt: brief.generatedAt ?? now,
-      createdBy: callerUserId,
-      supersededAt: now,
-    };
-    brief.versionHistory = [...(brief.versionHistory ?? []), archived];
-    brief.version = (brief.version ?? 1) + 1;
-    brief.hash = newHash;
-  }
-
-  return ledger.resolveAgainst(brief).demoteSuperseded(round);
-}
-
 /** Slots currently signed (signToFly === true) — the reopen dryRun's at-risk count. */
 function countCurrentlySignedSlots(round: Round): number {
   let count = 0;
@@ -540,38 +500,38 @@ function briefCompleteRound(
 
   return applyRoundWrite(req, ctx, "briefComplete", {
     gate: async ({ id }) => {
-      const brief = await readBriefOrInternalError(id);
-      if (!brief) {
-        throw new HttpError(409, "BRIEF_REQUIRED", "A brief must exist before brief-complete");
-      }
-      preBrief = brief;
+      preBrief = requireBriefForFreeze(await readBriefOrInternalError(id));
     },
     preview: async (c) => {
       const briefTeams = await buildBriefTeams(c.round);
       assertRosterComplete(c.round, briefTeams);
       const ledger = await readRoundSignatureLedger(c.id);
-      const invalidatedSignatureCount = freezeBriefAndCountInvalidations(
-        structuredClone(c.round),
-        structuredClone(preBrief),
+      // The dryRun path passes CLONES so nothing is written; the freeze
+      // mutates those clones and derives the count identically to the real path.
+      return freezeBrief({
+        round: structuredClone(c.round),
+        brief: structuredClone(preBrief),
+        teams: briefTeams,
         ledger,
-        briefTeams,
-        c.caller.userId,
-      );
-      return { invalidatedSignatureCount };
+        callerUserId: c.caller.userId,
+      });
     },
     mutate: async (c) => {
       const briefTeams = await buildBriefTeams(c.round);
       assertRosterComplete(c.round, briefTeams);
       const ledger = await readRoundSignatureLedger(c.id);
-      return freezeBriefAndCountInvalidations(
-        c.round,
-        c.brief!,
+      return freezeBrief({
+        round: c.round,
+        brief: c.brief!,
+        teams: briefTeams,
         ledger,
-        briefTeams,
-        c.caller.userId,
-      );
+        callerUserId: c.caller.userId,
+      });
     },
-    respond: (round, count) => ({ ...round, invalidatedSignatureCount: count }),
+    respond: (round, { invalidatedSignatureCount }) => ({
+      ...round,
+      invalidatedSignatureCount,
+    }),
   });
 }
 
@@ -611,92 +571,6 @@ async function readBriefOrInternalError(id: string): Promise<RoundBrief | null> 
   } catch {
     throw new HttpError(500, "INTERNAL");
   }
-}
-
-export async function buildBriefTeams(round: Round): Promise<BriefTeamEntry[]> {
-  const pilotsIndex = await readJson(
-    getBlobClient("pilots.json"),
-    PilotSummariesSchema,
-    "pilots.json",
-  ).catch(() => [] as PilotSummary[]);
-  const pilotNameMap = new Map(pilotsIndex.map((p) => [p.id, p]));
-
-  return Promise.all(
-    round.teams
-      .filter((t) => t.pilots.some((s) => s.status === "Filled"))
-      .map(async (t) => ({
-        teamName: t.teamName,
-        clubName: t.club.name,
-        pureTrackGroupId: t.pureTrackGroupId,
-        pureTrackGroupSlug: t.pureTrackGroupSlug,
-        pilots: await Promise.all(
-          t.pilots
-            .filter((s) => s.status === "Filled" && s.pilotId && s.snapshot)
-            .map(async (s) => {
-              const pilotMeta = pilotNameMap.get(s.pilotId!);
-               let wingManufacturer;
-               let bhpaNumber;
-               let pureTrackId;
-               try {
-                 const pilotPath = `pilots/${s.pilotId!}.json`;
-                 const pilotDoc = await readJson(
-                   getPrivateBlobClient(pilotPath),
-                   PilotSchema,
-                   pilotPath,
-                 );
-                 wingManufacturer = pilotDoc.wingManufacturer;
-                 bhpaNumber = pilotDoc.bhpaNumber;
-                 pureTrackId = pilotDoc.pureTrackId;
-               } catch {
-                 wingManufacturer = undefined;
-               }
-               return {
-                 placeInTeam: s.placeInTeam,
-                 pilotId: s.pilotId!,
-                 name: pilotMeta?.name ?? s.pilotId!,
-                 bhpaNumber,
-                 pureTrackId,
-                 ...(wingManufacturer ? { wingManufacturer } : {}),
-                 isScoring: s.isScoring,
-                 snapshot: s.snapshot!,
-               };
-            })
-        ),
-      }))
-  );
-}
-
-async function mergeBriefForLock(
-  round: Round,
-  existing: RoundBrief
-): Promise<RoundBrief> {
-  // Lock refreshes ONLY non-material parts of the FROZEN brief: the team roster
-  // (re-snapshotted pilots) plus the PureTrack/site/date/club echoes. The frozen
-  // brief is the base of truth, so every safety-material field, the cosmetic
-  // briefer, and the freeze identity (version/versionHistory/hash) carry over
-  // byte-identical and computeBriefHash(result) === existing.hash still holds.
-  const merged: RoundBrief = {
-    ...existing,
-    teams: await buildBriefTeams(round),
-    siteName: round.site.name,
-    date: round.date,
-    organisingClubName: round.organisingClub?.name,
-    pureTrackGroupName: round.pureTrackGroupName,
-    pureTrackGroupSlug: round.pureTrackGroupSlug,
-  };
-  // B5: re-impose each frozen material field BY NAME from the SINGLE
-  // MATERIAL_BRIEF_FIELDS declaration (no hand-kept copy that can drift), so the
-  // hash survives even if the spread above is ever changed to re-derive a
-  // material field from the Round. `briefer` is the editable-cosmetic extra; the
-  // freeze identity is never re-derived at lock.
-  for (const field of MATERIAL_BRIEF_FIELDS) {
-    Object.assign(merged, { [field]: existing[field] });
-  }
-  merged.briefer = existing.briefer;
-  merged.version = existing.version;
-  merged.versionHistory = existing.versionHistory;
-  merged.hash = existing.hash;
-  return merged;
 }
 
 // Load pilot snapshots in parallel (outside the lease — avoids 30s timeout)
@@ -758,24 +632,6 @@ function buildLockCandidate(round: Round, snapshotMap: Map<string, PilotSnapshot
     }
   }
   return candidateRound;
-}
-
-// The frozen material hash MUST still match — otherwise the persisted brief
-// was mutated out-of-band since brief-complete. Abort the lock (the round
-// write below never runs, so it stays BriefComplete) with a diagnostic and
-// an operator-actionable message; never a silent failure.
-function assertFrozenBriefIntact(roundId: string, brief: RoundBrief): void {
-  if (brief.hash === undefined || computeBriefHash(brief) !== brief.hash) {
-    getTelemetryClient()?.trackTrace({
-      message: "brief.lockHashMismatch",
-      properties: { roundId },
-    });
-    throw new HttpError(
-      409,
-      "BRIEF_HASH_MISMATCH",
-      "Brief material no longer matches its frozen sign-to-fly hash — reopen and re-complete the round before locking",
-    );
-  }
 }
 
 async function readLockLedger(roundId: string): Promise<SignatureLedgerView> {
@@ -922,13 +778,7 @@ function lockRound(req: HttpRequest, ctx: InvocationContext): Promise<HttpRespon
       // then persist BOTH the brief JSON and the Locked round atomically under
       // the round+brief leases. The brief must already exist (brief-complete
       // froze it) — a missing blob cannot be leased.
-      if (!(await readBriefOrInternalError(id))) {
-        throw new HttpError(
-          409,
-          "BRIEF_REQUIRED",
-          "A frozen brief must exist before locking — reopen and re-complete the round",
-        );
-      }
+      requireBriefForFreeze(await readBriefOrInternalError(id));
     },
     mutate: async ({ id, round, brief }) => {
       const frozen = brief!;

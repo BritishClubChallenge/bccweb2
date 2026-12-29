@@ -112,12 +112,12 @@ describe("sign-to-fly resolution contract", () => {
     expect(sites).toEqual([{ file: "lib/signTofly/resolution.ts", count: 1 }]);
   });
 
-  it("roundsMutate.ts imports only resolution.js and briefVersion.js from signTofly", async () => {
+  it("roundsMutate.ts imports only resolution.js from signTofly", async () => {
     const src = await readSrc("functions/roundsMutate.ts");
     const imports = [
       ...src.matchAll(/from "\.\.\/lib\/signTofly\/([^"]+)"/g),
     ].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["briefVersion.js", "resolution.js"]);
+    expect(imports.sort()).toEqual(["resolution.js"]);
   });
 
   it("reflect.ts and roundUnregistration.ts import resolution.js", async () => {
