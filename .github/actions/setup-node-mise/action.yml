@@ -15,6 +15,27 @@ runs:
     - name: Set up mise
       uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
 
+    # The Core Tools npm postinstall extracts the platform binary; a Node or
+    # package regression can leave it missing while `mise install` still succeeds.
+    - name: Verify Azure Functions Core Tools
+      shell: bash
+      run: |
+        node -e '
+          const { readFileSync } = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+          const match = readFileSync(".mise.toml", "utf8").match(
+            /"npm:azure-functions-core-tools"\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"/
+          );
+          if (!match) throw new Error("npm:azure-functions-core-tools pin not found in .mise.toml");
+          const expected = match[1];
+          const actual = execFileSync("func", ["--version"], { encoding: "utf8" }).trim();
+          if (actual !== expected) {
+            console.error(`func --version reported ${actual}, expected ${expected}`);
+            process.exit(1);
+          }
+          console.log(`func ${actual} matches .mise.toml`);
+        '
+
     - name: Install dependencies
       shell: bash
       run: npm ci

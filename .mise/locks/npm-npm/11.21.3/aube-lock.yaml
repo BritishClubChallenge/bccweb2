@@ -9,19 +9,19 @@ importers:
   .:
     dependencies:
       npm:
-        specifier: 11.13.0
-        version: 11.13.0
+        specifier: 11.21.3
+        version: 11.21.3
 
 packages:
 
-  npm@11.13.0:
-    resolution: {integrity: sha512-cRmhaghDWA1lFgl3Ug4/VxDJdPBK/U+tNtnrl9kXunFqhWw1x4xL5txkNn7qzPuVfvXOmXyjHpMwsuk2uisbkg==}
+  npm@11.21.3:
+    resolution: {integrity: sha512-5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg==}
     engines: {node: ^20.17.0 || >=22.9.0}
     hasBin: true
 
 snapshots:
 
-  npm@11.13.0:
+  npm@11.21.3:
     bundledDependencies:
       - '@isaacs/string-locale-compare'
       - '@npmcli/arborist'

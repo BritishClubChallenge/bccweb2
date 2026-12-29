@@ -28,8 +28,8 @@
     "e2e": "playwright test --config tests/e2e/playwright.config.ts"
   },
   "engines": {
-    "node": "24.16.0",
-    "npm": "11.13.0"
+    "node": "24.24.0",
+    "npm": "11.21.3"
   },
   "devDependencies": {
     "@azure/storage-blob": "12.33.0",

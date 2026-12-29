@@ -41,7 +41,7 @@ Install with [mise](https://mise.jdx.dev/) (versions pinned in `.mise.toml`):
 mise install
 ```
 
-Provides Node 24.16.0, Terraform, and `azure-functions-core-tools` 4.12.0.
+Provides Node 24.24.0, Terraform, and `azure-functions-core-tools` 4.12.0.
 
 You also need: npm ≥ 10. No Docker required — Azurite (the Azure Storage
 emulator) runs natively from the pinned `azurite` devDependency, in-memory
