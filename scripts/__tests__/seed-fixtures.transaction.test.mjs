@@ -10,11 +10,10 @@ import test from "node:test";
 import { BlobServiceClient } from "@azure/storage-blob";
 import { BCC_API_BASE_URL } from "../lib/loadTestConsts.mjs";
 import { loadTestTargetIdentity } from "../lib/loadTestTargetIdentity.mjs";
+import { localBlobConnectionString } from "../lib/azuriteConnection.mjs";
 
-const CONNECTION_STRING = process.env.FIXTURE_TEST_CONNECTION_STRING ??
-  "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
-  "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-  "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
+const CONNECTION_STRING =
+  process.env.FIXTURE_TEST_CONNECTION_STRING ?? localBlobConnectionString;
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const SEED_SCRIPT = join(REPO_ROOT, "scripts/seed-fixtures.mjs");
 const WIPE_SCRIPT = join(REPO_ROOT, "scripts/wipe-fixtures.mjs");

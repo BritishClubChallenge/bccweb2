@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import sql from "mssql";
 import { BlobServiceClient } from "@azure/storage-blob";
+import { localBlobConnectionString } from "../../lib/azuriteConnection.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIGRATE_DIR = resolve(__dirname, "..");
@@ -44,10 +45,7 @@ const RECONCILE_SCRIPT = join(MIGRATE_DIR, "reconcile.mjs");
 const PRIVACY_SCRIPT = join(REPO_ROOT, "scripts", "privacy-scan.mjs");
 const SCHEMAS_DIST = resolve(REPO_ROOT, "packages", "schemas", "dist", "index.js");
 
-const AZURITE_CS =
-  "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
-  "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-  "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
+const AZURITE_CS = localBlobConnectionString;
 
 // Hardcoded from packages/types/src/index.ts; do not import the workspace types/schemas packages here.
 const COACH_TYPES = ["None", "ClubCoach", "SeniorCoach", "Instructor", "SeniorInstructor"];
@@ -99,7 +97,7 @@ if (!dockerOk) {
 }
 if (!azuriteOk) {
   console.log(
-    "[SKIP] migration.smoke: Azurite not reachable at 127.0.0.1:10000; skipping smoke test.",
+    "[SKIP] migration.smoke: Azurite not reachable; skipping smoke test.",
   );
 }
 if (!schemasOk) {

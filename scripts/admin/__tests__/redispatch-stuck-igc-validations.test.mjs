@@ -16,6 +16,10 @@ import test, { after } from "node:test";
 import { BlobServiceClient } from "@azure/storage-blob";
 
 import {
+  DEFAULT_QUEUE_CONNECTION_STRING,
+  localBlobConnectionString,
+} from "../../lib/azuriteConnection.mjs";
+import {
   collectCandidates,
   main,
   parseArgs,
@@ -24,11 +28,11 @@ import {
   resultPath,
 } from "../redispatch-stuck-igc-validations.mjs";
 
-const AZURITE_DEV_CS =
-  "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
-  "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-  "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
-const LOCAL_AZURITE_QUEUE_CONNECTION = `${AZURITE_DEV_CS}QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;`;
+// Real blob connections follow the wrapper's env; the queue-derivation cases
+// below pin the script's fixed default ports, since `withQueueEnvironment`
+// clears AzureWebJobsStorage and the script falls back to :10001/:10002.
+const AZURITE_DEV_CS = localBlobConnectionString;
+const LOCAL_AZURITE_QUEUE_CONNECTION = DEFAULT_QUEUE_CONNECTION_STRING;
 const REMOTE_BLOB_CONNECTION = "DefaultEndpointsProtocol=https;AccountName=remote";
 const EXPECT_QUEUE_CONFIGURATION_ERROR = Symbol("queue configuration error");
 const QUEUE_ENV_NAMES = ["AzureWebJobsStorage", "RUNTIME_STORAGE_ACCOUNT_NAME",
