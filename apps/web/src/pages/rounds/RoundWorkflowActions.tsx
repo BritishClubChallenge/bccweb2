@@ -1,10 +1,16 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { RoundStatus, RoundWorkflowAction } from "@bccweb/types";
+import type {
+  PilotSummary,
+  RoundStatus,
+  RoundWorkflowAction,
+} from "@bccweb/types";
 import { api } from "../../lib/api.js";
 import { btnStyle, sectionStyle } from "./RoundManage.shared.js";
 import { Banner } from "../../components/Banner.js";
 import { workflowActionPath, workflowActionsFor } from "./roundWorkflowPresentation.js";
+import { RoundGateFailureNotice } from "./RoundGateFailureNotice.js";
+import type { RoundActionError } from "./roundGateFailure.js";
 
 export function RoundWorkflowActions({
   roundId,
@@ -13,6 +19,7 @@ export function RoundWorkflowActions({
   canOverrideSign,
   actionBusy,
   actionErr,
+  pilotsIndex = null,
   confirmModal,
   setActionErr,
   setActionBusy,
@@ -25,7 +32,8 @@ export function RoundWorkflowActions({
   canManage: boolean;
   canOverrideSign: boolean;
   actionBusy: string | null;
-  actionErr: string | null;
+  actionErr: RoundActionError | null;
+  pilotsIndex?: PilotSummary[] | null;
   confirmModal: { label: string; action: RoundWorkflowAction; count: number } | null;
   setActionErr: (err: string | null) => void;
   setActionBusy: (busy: string | null) => void;
@@ -81,7 +89,12 @@ export function RoundWorkflowActions({
           {actionBusy === "Recreate PureTrack Groups" ? "Working…" : "Recreate PureTrack Groups"}
         </button>
       )}
-      {actionErr && <Banner msg={actionErr} />}
+      {actionErr !== null &&
+        (typeof actionErr === "string" ? (
+          <Banner msg={actionErr} />
+        ) : (
+          <RoundGateFailureNotice failure={actionErr} pilotsIndex={pilotsIndex} />
+        ))}
       {confirmModal && (
         <div
           role="dialog"
