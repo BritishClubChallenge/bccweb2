@@ -6,9 +6,9 @@ import {
   HttpResponseInit,
   InvocationContext,
 } from "@azure/functions";
-import { RoundSchema, RoundSummarySchema } from "@bccweb/schemas";
+import { RoundSummarySchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
-import { getBlobClient, getPrivateBlobClient } from "../lib/blob.js";
+import { getBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
 import {
   getCallerIdentity,
@@ -17,7 +17,8 @@ import {
 import type { RoundView } from "@bccweb/types";
 import { canManageRound, redactRoundSnapshots } from "../lib/roundAuth.js";
 import { computeRoundGateState } from "../lib/roundGateState.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { readRound } from "../lib/roundRecord.js";
 
 const RoundsIndexSchema = z.array(RoundSummarySchema);
 
@@ -59,11 +60,7 @@ async function getRoundById(
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
   try {
-    const round = await readJson(
-      getPrivateBlobClient(`rounds/${id}.json`),
-      RoundSchema,
-      `rounds/${id}.json`,
-    );
+    const round = await readRound(id);
     // Snapshot PII (medical/emergency/contact) is manager-only; others get it
     // stripped and receive the bare round (no gate state).
     if (!canManageRound(caller, round)) {
@@ -73,9 +70,7 @@ async function getRoundById(
     const body: RoundView = { ...round, gateState };
     return { status: 200, jsonBody: body };
   } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
 }

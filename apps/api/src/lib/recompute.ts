@@ -13,7 +13,6 @@ import { computeLeague } from "@bccweb/scoring";
 import {
   ConfigSchema,
   PilotSummarySchema,
-  RoundSchema,
   RoundSummarySchema,
   SeasonSchema,
 } from "@bccweb/schemas";
@@ -27,6 +26,7 @@ import {
   withLeaseRenewing,
 } from "./blob.js";
 import { readJson, writeJson } from "./blobJson.js";
+import { readRoundOrNull } from "./roundRecord.js";
 
 const RoundSummariesSchema = z.array(RoundSummarySchema);
 const PilotIndexEntrySchema = z.array(PilotSummarySchema);
@@ -142,12 +142,9 @@ async function recomputeSeasonUncached(seasonYear: number): Promise<void> {
   await withRecomputeLeaseRetry(seasonYear, async () => {
     const season = await readJson(getBlobClient(seasonPath), SeasonSchema, seasonPath);
 
-    // Load all rounds in parallel; skip rounds that fail to load
+    // Load all rounds in parallel; a missing round is skipped (non-404 rethrows)
     const maybeRounds = await Promise.all(
-      season.rounds.map((id) => {
-        const path = `rounds/${id}.json`;
-        return readJson(getPrivateBlobClient(path), RoundSchema, path).catch(() => null);
-      })
+      season.rounds.map((id) => readRoundOrNull(id))
     );
     const normalizedRounds: Round[] = [];
     for (const round of maybeRounds) {
@@ -342,10 +339,7 @@ async function buildRoundsIndex(): Promise<RoundSummary[]> {
   }
 
   const loaded = await Promise.all(
-    existing.map((summary) => {
-      const path = `rounds/${summary.id}.json`;
-      return readJson(getPrivateBlobClient(path), RoundSchema, path).catch(() => null);
-    })
+    existing.map((summary) => readRoundOrNull(summary.id))
   );
 
   return loaded

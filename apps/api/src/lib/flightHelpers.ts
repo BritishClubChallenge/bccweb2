@@ -7,27 +7,14 @@
  * code, pilot-name resolution, slot lookup) is made in exactly one place.
  */
 import type { Config, PilotSlot, Round } from "@bccweb/types";
-import { ConfigSchema, PilotSchema, RoundSchema } from "@bccweb/schemas";
+import { ConfigSchema, PilotSchema } from "@bccweb/schemas";
 import { getPrivateBlobClient } from "./blob.js";
 import { readJson } from "./blobJson.js";
-import { HttpError } from "./http.js";
 
 /** Locate a slot by its 1-based `placeInTeam` within `teamId`, or null if absent. */
 export function findSlot(round: Round, teamId: string, place: number): PilotSlot | null {
   const team = round.teams.find((candidate) => candidate.id === teamId);
   return team?.pilots.find((slot) => slot.placeInTeam === place) ?? null;
-}
-
-/** Read a round blob, translating an Azure 404 into a 404 HttpError. */
-export async function readRoundOr404(roundPath: string): Promise<Round> {
-  try {
-    return await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw err;
-  }
 }
 
 export async function loadConfig(): Promise<Config> {

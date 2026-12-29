@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
-import { BriefSchema, RoundSchema } from "@bccweb/schemas";
+import { BriefSchema } from "@bccweb/schemas";
 
 import { getPrivateBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
@@ -12,6 +12,7 @@ import {
 } from "../lib/briefPdf.js";
 import { generateBriefPdf } from "../lib/pdf.js";
 import { BriefPdfJobSchema } from "../lib/queue.js";
+import { readRound } from "../lib/roundRecord.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
 import type { BriefPdfStatus } from "@bccweb/types";
@@ -39,8 +40,7 @@ export async function handleBriefPdfJob(
   const { roundId, briefVersion, pdfAttemptId } = parseQueueMessage(message);
   void briefVersion;
 
-  const roundPath = `rounds/${roundId}.json`;
-  const round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
+  const round = await readRound(roundId);
   if (round.brief?.pdfAttemptId !== pdfAttemptId) return;
   if (round.brief?.pdfStatus === "ready") return;
 

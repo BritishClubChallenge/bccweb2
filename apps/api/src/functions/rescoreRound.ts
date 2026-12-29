@@ -11,8 +11,9 @@ import { forbiddenResponse, getCallerIdentity, unauthorizedResponse } from "../l
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { scoreIgc } from "../lib/igcScoring.js";
-import { readRoundOr404, resolveExpectedPilotName, streamToBuffer } from "../lib/flightHelpers.js";
+import { resolveExpectedPilotName, streamToBuffer } from "../lib/flightHelpers.js";
 import { acquireActiveGuard, enqueueRescore, readJobStatus, releaseActiveGuard, writeJobStatus } from "../lib/rescoreJob.js";
+import { readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 
 const BUDGET_MS = 8 * 60_000;
@@ -175,7 +176,7 @@ export async function runRescoreJob(
   await writeJobStatus(job);
 
   const path = `rounds/${roundId}.json`;
-  const round = await readRoundOr404(path);
+  const round = await readRound(roundId);
   const { counters, errors, updates, scoredByVersion } = await buildRescoreUpdates(round, startedAt);
 
   await withPrivateLeaseRenewing(path, async (leaseId) => {
@@ -229,7 +230,7 @@ async function rescoreRound(
   const id = req.params["id"];
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
-  const round = await readRoundOr404(`rounds/${id}.json`);
+  const round = await readRound(id);
   if (round.status !== "Locked" && round.status !== "Complete") {
     return {
       status: 409,

@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
 import type { ContainerClient } from "@azure/storage-blob";
-import { RoundSchema } from "@bccweb/schemas";
-
-import { getPrivateBlobClient } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
+import { isNotFound } from "../lib/http.js";
 import { acquirePureTrackMutationGuard, assertPureTrackGuardOwned, releasePureTrackGuard, renewPureTrackGuard, type PureTrackMutationGuardHandle } from "../lib/puretrackGuard.js";
 import { authenticate, createPureTrackGroups, deleteGroups, isPureTrackEnabled, listMyGroups, loadPilotPureTrackIds, PureTrackCreateResponseError, PureTrackDeleteError, PureTrackGroupOperationError, type BeforePureTrackOutbound, type PureTrackRoundResult, type PureTrackSession } from "../lib/puretrack.js";
 import { commitPureTrackReady, mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
 import { enqueuePureTrackGroupJob, PureTrackGroupJobSchema, type PureTrackGroupJob } from "../lib/queue.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
+import { readRound } from "../lib/roundRecord.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
 import { getBlobServiceClient } from "../lib/storageClients.js";
@@ -42,11 +40,6 @@ function parseQueueMessage(message: unknown): PureTrackGroupJob {
   return PureTrackGroupJobSchema.parse(raw);
 }
 
-async function readRound(roundId: string) {
-  const path = `rounds/${roundId}.json`;
-  return readJson(getPrivateBlobClient(path), RoundSchema, path);
-}
-
 function getPrivateContainer(): ContainerClient {
   const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private";
   return getBlobServiceClient().getContainerClient(containerName);
@@ -61,7 +54,7 @@ async function listRecordedGroups(roundId: string): Promise<readonly RecordedGro
     try {
       buffer = await container.getBlockBlobClient(item.name).downloadToBuffer();
     } catch (error: unknown) {
-      if (statusCodeOf(error) !== 404) throw error;
+      if (!isNotFound(error)) throw error;
       continue;
     }
     const parsed = parsePureTrackRecord(buffer, item.name);
@@ -261,11 +254,6 @@ export async function handlePureTrackGroupPoison(message: unknown): Promise<void
 function errorCode(error: unknown): string {
   if (error instanceof Error && error.name.length > 0) return error.name;
   return "PureTrackGroupOperationFailed";
-}
-
-function statusCodeOf(error: unknown): number | undefined {
-  if (!(error instanceof Object) || !("statusCode" in error)) return undefined;
-  return typeof error.statusCode === "number" ? error.statusCode : undefined;
 }
 
 app.storageQueue("pureTrackGroups", { queueName: "round-puretrack-group", connection: "AzureWebJobsStorage", handler: handlePureTrackGroupJob });

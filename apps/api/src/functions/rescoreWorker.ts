@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
-import { RoundSchema } from "@bccweb/schemas";
 import type { RescoreJob, RescoreJobMessage } from "@bccweb/types";
 
-import { getPrivateBlobClient } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
 import { recomputeSeason } from "../lib/recompute.js";
 import {
   readJobStatus,
@@ -14,6 +11,7 @@ import {
   RescoreJobMessageSchema,
   writeJobStatus,
 } from "../lib/rescoreJob.js";
+import { readRound } from "../lib/roundRecord.js";
 import { runRescoreJob } from "./rescoreRound.js";
 
 function parseRescoreMessage(message: unknown): RescoreJobMessage | null {
@@ -25,12 +23,6 @@ function parseRescoreMessage(message: unknown): RescoreJobMessage | null {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-async function readRoundSeasonYear(roundId: string): Promise<number> {
-  const path = `rounds/${roundId}.json`;
-  const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-  return round.season.year;
 }
 
 async function markJobFailed(job: RescoreJob, err: unknown): Promise<void> {
@@ -74,7 +66,7 @@ export async function rescoreWorker(
     // post-completion round read MUST NOT reach the outer catch and flip the
     // job to `failed`. Isolate it in its own try/catch.
     try {
-      const year = await readRoundSeasonYear(msg.roundId);
+      const year = (await readRound(msg.roundId)).season.year;
       recomputeSeason(year).catch((err: unknown) => {
         ctx.error(`[rescoreWorker] recomputeSeason(${year}) failed:`, err);
       });

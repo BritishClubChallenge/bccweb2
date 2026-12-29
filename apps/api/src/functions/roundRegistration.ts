@@ -14,11 +14,11 @@ import { trustedClientIp } from "../lib/clientIp.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { pilotClubIdForSeason, ensureSeasonClubRecorded } from "../lib/pilotClub.js";
 import { rateLimit } from "../lib/rateLimit.js";
+import { readRound } from "../lib/roundRecord.js";
 import {
   ensureNotDoubleBooked,
   readRegistrationConfig,
   readRegistrationPilot,
-  readRegistrationRound,
 } from "./roundRegistrationData.js";
 import {
   buildPilotSnapshot,
@@ -63,7 +63,7 @@ async function registerSelf(
 
   const body = await parseRegisterBody(req);
   const [round, config] = await Promise.all([
-    readRegistrationRound(roundId),
+    readRound(roundId),
     readRegistrationConfig(),
   ]);
   ensureRegistrationOpen(round, "REGISTRATION_CLOSED");
@@ -104,7 +104,7 @@ async function registerSelf(
   const registration = await withPrivateLeaseRetry(
     `rounds/${roundId}.json`,
     async (leaseId) => {
-      const lockedRound = await readRegistrationRound(roundId);
+      const lockedRound = await readRound(roundId);
       ensureRegistrationOpen(lockedRound, "REGISTRATION_CLOSED");
       if (isPilotInRound(lockedRound, pilot.id)) {
         throw new HttpError(

@@ -1,20 +1,19 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { BriefPdfStatus, Round, RoundBrief, RoundStatus } from "@bccweb/types";
-import { ConfigSchema, RoundSchema } from "@bccweb/schemas";
+import type { BriefPdfStatus, RoundBrief, RoundStatus } from "@bccweb/types";
+import { ConfigSchema } from "@bccweb/schemas";
 
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
-  withPrivateLease,
-  withPrivateLeaseRenewing,
 } from "./blob.js";
-import { readJson, writePrivateJson } from "./blobJson.js";
+import { readJson } from "./blobJson.js";
 import {
   briefHtmlBody,
   briefPlainText,
   sendEmail,
 } from "./email.js";
+import { mutateRound, mutateRoundRenewing } from "./roundRecord.js";
 import { getTelemetryClient } from "./telemetry.js";
 
 const MAX_PDF_ERROR_LENGTH = 200;
@@ -40,29 +39,31 @@ export async function commitBriefPdfReady(
   pdfBuffer: Buffer,
   opts: CommitBriefPdfReadyOptions,
 ): Promise<{ committed: boolean }> {
-  const roundPath = `rounds/${roundId}.json`;
   const pdfPath = `round-briefs/${roundId}.pdf`;
 
-  return withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-    const round: Round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
-    if (round.brief?.pdfAttemptId !== opts.expectAttemptId || round.brief?.pdfStatus === "ready") {
-      return { committed: false };
-    }
+  const mutation = await mutateRoundRenewing(
+    roundId,
+    async (round) => {
+      if (round.brief?.pdfAttemptId !== opts.expectAttemptId || round.brief?.pdfStatus === "ready") {
+        return { committed: false };
+      }
 
-    const pdfBlobClient = getPrivateBlockBlobClient(pdfPath);
-    await pdfBlobClient.upload(pdfBuffer, pdfBuffer.length, {
-      blobHTTPHeaders: { blobContentType: "application/pdf" },
-      metadata: { sitename: opts.siteName, date: opts.date },
-    });
+      const pdfBlobClient = getPrivateBlockBlobClient(pdfPath);
+      await pdfBlobClient.upload(pdfBuffer, pdfBuffer.length, {
+        blobHTTPHeaders: { blobContentType: "application/pdf" },
+        metadata: { sitename: opts.siteName, date: opts.date },
+      });
 
-    round.brief = {
-      ...round.brief,
-      pdfStatus: "ready",
-      pdfUpdatedAt: new Date().toISOString(),
-    };
-    await writePrivateJson(roundPath, RoundSchema, round, leaseId);
-    return { committed: true };
-  });
+      round.brief = {
+        ...round.brief,
+        pdfStatus: "ready",
+        pdfUpdatedAt: new Date().toISOString(),
+      };
+      return { committed: true };
+    },
+    { commit: (result) => result.committed },
+  );
+  return mutation.result;
 }
 
 export async function sendBriefIfConfigured(
@@ -116,56 +117,57 @@ export async function setBriefPdfStatus(
   toStatus: BriefPdfStatus,
   opts: SetBriefPdfStatusOptions = {},
 ): Promise<{ updated: boolean; previousStatus?: BriefPdfStatus }> {
-  const roundPath = `rounds/${roundId}.json`;
+  const mutation = await mutateRound(
+    roundId,
+    // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but the brief status transition is synchronous in memory.
+    async (round) => {
+      const previousStatus = round.brief?.pdfStatus;
 
-  return withPrivateLease(roundPath, async (leaseId) => {
-    const round: Round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
-    const previousStatus = round.brief?.pdfStatus;
+      if (opts.newAttemptId !== undefined) {
+        if (
+          opts.requireRoundStatuses !== undefined &&
+          !opts.requireRoundStatuses.includes(round.status)
+        ) {
+          return statusResult(false, previousStatus);
+        }
 
-    if (opts.newAttemptId !== undefined) {
+        round.brief = {
+          ...round.brief,
+          pdfAttemptId: opts.newAttemptId,
+          pdfStatus: toStatus,
+          pdfUpdatedAt: new Date().toISOString(),
+        };
+        delete round.brief.pdfError;
+        return statusResult(true, previousStatus);
+      }
+
+      if (opts.expectAttemptId !== undefined && opts.expectAttemptId !== round.brief?.pdfAttemptId) {
+        return statusResult(false, previousStatus);
+      }
+
       if (
-        opts.requireRoundStatuses !== undefined &&
-        !opts.requireRoundStatuses.includes(round.status)
+        opts.fromStatuses !== undefined &&
+        (previousStatus === undefined || !opts.fromStatuses.includes(previousStatus))
       ) {
         return statusResult(false, previousStatus);
       }
 
       round.brief = {
         ...round.brief,
-        pdfAttemptId: opts.newAttemptId,
         pdfStatus: toStatus,
         pdfUpdatedAt: new Date().toISOString(),
       };
-      delete round.brief.pdfError;
-      await writePrivateJson(roundPath, RoundSchema, round, leaseId);
+      const pdfError = sanitizePdfError(opts.error);
+      if (pdfError === undefined) {
+        delete round.brief.pdfError;
+      } else {
+        round.brief.pdfError = pdfError;
+      }
       return statusResult(true, previousStatus);
-    }
-
-    if (opts.expectAttemptId !== undefined && opts.expectAttemptId !== round.brief?.pdfAttemptId) {
-      return statusResult(false, previousStatus);
-    }
-
-    if (
-      opts.fromStatuses !== undefined &&
-      (previousStatus === undefined || !opts.fromStatuses.includes(previousStatus))
-    ) {
-      return statusResult(false, previousStatus);
-    }
-
-    round.brief = {
-      ...round.brief,
-      pdfStatus: toStatus,
-      pdfUpdatedAt: new Date().toISOString(),
-    };
-    const pdfError = sanitizePdfError(opts.error);
-    if (pdfError === undefined) {
-      delete round.brief.pdfError;
-    } else {
-      round.brief.pdfError = pdfError;
-    }
-    await writePrivateJson(roundPath, RoundSchema, round, leaseId);
-    return statusResult(true, previousStatus);
-  });
+    },
+    { commit: (result) => result.updated },
+  );
+  return mutation.result;
 }
 
 function statusResult(

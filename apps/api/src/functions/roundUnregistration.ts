@@ -12,11 +12,11 @@ import { writePrivateJson } from "../lib/blobJson.js";
 import { trustedClientIp } from "../lib/clientIp.js";
 import { HttpError } from "../lib/http.js";
 import { rateLimit } from "../lib/rateLimit.js";
+import { readRound } from "../lib/roundRecord.js";
 import {
   readOccupancySignatureLedger,
   type Occupancy,
 } from "../lib/signTofly/resolution.js";
-import { readRegistrationRound } from "./roundRegistrationData.js";
 import {
   clearRegistrationSlot,
   ensureRegistrationOpen,
@@ -46,7 +46,7 @@ export async function unregisterSelf(
     throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
   }
 
-  const round = await readRegistrationRound(roundId);
+  const round = await readRound(roundId);
   ensureRegistrationOpen(round, "UNREGISTRATION_CLOSED");
   const existing = findPilotRegistrationSlot(round, pilotId);
   if (!existing) {
@@ -64,7 +64,7 @@ export async function unregisterSelf(
   });
 
   await withPrivateLease(`rounds/${roundId}.json`, async (leaseId) => {
-    const lockedRound = await readRegistrationRound(roundId);
+    const lockedRound = await readRound(roundId);
     ensureRegistrationOpen(lockedRound, "UNREGISTRATION_CLOSED");
     const lockedSlot = findPilotRegistrationSlot(lockedRound, pilotId);
     if (!lockedSlot) {

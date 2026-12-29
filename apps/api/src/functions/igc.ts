@@ -44,13 +44,13 @@ import { scoreIgc } from "../lib/igcScoring.js";
 import {
   findSlot,
   loadConfig,
-  readRoundOr404,
   resolveExpectedPilotName,
   streamToBuffer,
 } from "../lib/flightHelpers.js";
 import { enqueueIgcValidation } from "../lib/igcValidationJob.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
+import { readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 
 // Raw IGC uploads are plain-text B-record logs; a real track is a few hundred KB.
@@ -125,7 +125,7 @@ async function uploadIgc(
   }
 
   const roundPath = `rounds/${id}.json`;
-  const round = await readRoundOr404(roundPath);
+  const round = await readRound(id);
 
   const slot = findSlot(round, teamId, place);
   if (!slot) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");
@@ -340,8 +340,7 @@ async function getIgc(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const roundPath = `rounds/${id}.json`;
-  const round = await readRoundOr404(roundPath);
+  const round = await readRound(id);
 
   const slot = findSlot(round, teamId, place);
   if (!slot) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");
@@ -395,7 +394,7 @@ async function deleteIgc(
   }
 
   const roundPath = `rounds/${id}.json`;
-  const round = await readRoundOr404(roundPath);
+  const round = await readRound(id);
 
   const slot = findSlot(round, teamId, place);
   if (!slot) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");
@@ -445,7 +444,7 @@ async function revalidateIgc(
   }
 
   const roundPath = `rounds/${id}.json`;
-  const round = await readRoundOr404(roundPath);
+  const round = await readRound(id);
   if (!canRemediateSlotIgc(caller, round)) return forbiddenResponse();
 
   const config = await loadConfig();
@@ -593,7 +592,7 @@ async function allowIgc(
 
   await mutationRateLimit(req, caller, "allowIgc", "flights");
   const roundPath = `rounds/${id}.json`;
-  await readRoundOr404(roundPath);
+  await readRound(id);
   const saved = await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
     const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
     const flight = findSlot(current, teamId, place)?.flight;

@@ -8,11 +8,12 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import type { Round, RoundBrief } from "@bccweb/types";
-import { BriefSchema, RoundSchema } from "@bccweb/schemas";
+import { BriefSchema } from "@bccweb/schemas";
 import { getPrivateBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
+import { readRound } from "../lib/roundRecord.js";
 import { getActiveWording } from "../lib/signTofly/wording.js";
 import { computeBriefHash } from "../lib/signTofly/briefVersion.js";
 import {
@@ -258,18 +259,6 @@ async function reflectSignToFly(
   await reflectRoundSignToFly(roundId);
   const updated = await readRound(roundId);
   return { status: 200, jsonBody: updated };
-}
-
-async function readRound(roundId: string): Promise<Round> {
-  const path = `rounds/${roundId}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), RoundSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw err;
-  }
 }
 
 async function readBriefOrNull(roundId: string): Promise<RoundBriefWithVersion | null> {

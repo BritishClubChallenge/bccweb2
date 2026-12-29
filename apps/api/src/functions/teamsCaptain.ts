@@ -32,8 +32,9 @@ import {
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
+import { readRound } from "../lib/roundRecord.js";
 
 // ─── Handler ──────────────────────────────────────────────────────────────────
 
@@ -59,11 +60,9 @@ async function setTeamCaptain(
     // Authorization-only pre-read; the leased read below remains authoritative.
     let authRound: Round;
     try {
-      authRound = await readJson(getPrivateBlobClient(path), RoundSchema, path);
+      authRound = await readRound(id);
     } catch (err: unknown) {
-      if ((err as { statusCode?: number }).statusCode === 404) {
-        throw new HttpError(404, "NOT_FOUND", "Round not found");
-      }
+      if (isNotFound(err)) throw err;
       throw new HttpError(500, "INTERNAL");
     }
 

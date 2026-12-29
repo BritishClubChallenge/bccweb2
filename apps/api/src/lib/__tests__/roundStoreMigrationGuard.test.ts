@@ -55,30 +55,19 @@ describe("round store migration guard (issue #283)", () => {
     // Shrinks to the justified entries (`roundsMutate.ts` create-write) by
     // batch E.
     expect(filesMatching(/`rounds\/\$\{/)).toEqual([
-      "functions/admin.ts",
       "functions/brief.ts",
-      "functions/briefPdf.ts",
       "functions/flights.ts",
       "functions/igc.ts",
       "functions/igcValidationWorker.ts",
       "functions/manualFlight.ts",
-      "functions/puretrack.ts",
-      "functions/puretrackGroups.ts",
       "functions/rescoreRound.ts",
-      "functions/rescoreWorker.ts",
       "functions/roundRegistration.ts",
-      "functions/roundRegistrationData.ts",
       "functions/roundUnregistration.ts",
-      "functions/rounds.ts",
       "functions/roundsMutate.ts",
-      "functions/seasonClubs.ts",
-      "functions/signatures.ts",
       "functions/teams.ts",
       "functions/teamsCaptain.ts",
       "lib/blob.ts",
-      "lib/briefPdf.ts",
       "lib/puretrackStatus.ts",
-      "lib/recompute.ts",
       "lib/signTofly/reflect.ts",
     ]);
   });
@@ -91,13 +80,6 @@ describe("round store migration guard (issue #283)", () => {
         /(?:export\s+)?(?:async\s+)?function\s+(readRound|loadRound|readRoundOr404|readRoundTranslated|readRegistrationRound|readRoundSeasonYear)\s*\(/,
       ),
     ).toEqual([
-      "functions/igcValidationWorker.ts",
-      "functions/puretrackGroups.ts",
-      "functions/rescoreWorker.ts",
-      "functions/roundRegistrationData.ts",
-      "functions/signatures.ts",
-      "functions/teams.ts",
-      "lib/flightHelpers.ts",
       "lib/roundTransitions.ts",
     ]);
   });

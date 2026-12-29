@@ -4,28 +4,16 @@ import type { Config, Pilot, Round, RoundSummary } from "@bccweb/types";
 import {
   ConfigSchema,
   PilotSchema,
-  RoundSchema,
   RoundSummarySchema,
 } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import { getBlobClient, getPrivateBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
 import { BlobShapeError, HttpError } from "../lib/http.js";
+import { readRound } from "../lib/roundRecord.js";
 import { isPilotInRound } from "./roundRegistrationRoster.js";
 
 const RoundSummariesSchema = z.array(RoundSummarySchema);
-
-export async function readRegistrationRound(roundId: string): Promise<Round> {
-  const path = `rounds/${roundId}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), RoundSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw err;
-  }
-}
 
 export async function readRegistrationPilot(pilotId: string): Promise<Pilot> {
   const path = `pilots/${pilotId}.json`;
@@ -89,7 +77,7 @@ export async function ensureNotDoubleBooked(
   );
 
   for (const candidate of candidates) {
-    const round = await readRegistrationRound(candidate.id);
+    const round = await readRound(candidate.id);
     if (round.status === "Cancelled") continue;
     if (isPilotInRound(round, pilotId)) {
       throw new HttpError(
