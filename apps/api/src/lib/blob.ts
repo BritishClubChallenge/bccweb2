@@ -8,6 +8,7 @@ import type {
 } from "@azure/storage-blob";
 import { getTelemetryClient } from "./telemetry.js";
 import { HttpError } from "./http.js";
+import { briefPath, roundPath } from "./roundPaths.js";
 import {
   getBlobServiceClient,
   resetStorageClientSingletons,
@@ -475,8 +476,8 @@ export async function withRoundAndBriefLease<T>(
   roundId: string,
   fn: (roundLeaseId: string, briefLeaseId: string) => Promise<T>
 ): Promise<T> {
-  return withPrivateLeaseRetry(`rounds/${roundId}.json`, (roundLeaseId) =>
-    withPrivateLeaseRetry(`round-briefs/${roundId}.json`, (briefLeaseId) =>
+  return withPrivateLeaseRetry(roundPath(roundId), (roundLeaseId) =>
+    withPrivateLeaseRetry(briefPath(roundId), (briefLeaseId) =>
       fn(roundLeaseId, briefLeaseId)
     )
   );

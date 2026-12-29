@@ -68,6 +68,7 @@ import {
 import { readJson, writeJson, writePrivateJson } from "../lib/blobJson.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { applyRoundWrite } from "../lib/roundTransitions.js";
+import { readRoundOrNull } from "../lib/roundRecord.js";
 import { recomputeSeason } from "../lib/recompute.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
 import { enqueueBriefPdf, enqueuePureTrackGroupJob } from "../lib/queue.js";
@@ -904,13 +905,12 @@ function applyLockToRound(round: Round, lock: LockAttempt): void {
 // PDF generation is best-effort AFTER the brief JSON and round are committed: a
 // queue failure leaves the round Locked and marks only the PDF state failed.
 async function enqueueLockJobs(roundId: string, round: Round, pdfAttemptId: string, pureTrackAttemptId: string): Promise<void> {
-  const path = `rounds/${roundId}.json`;
   try {
     await enqueueBriefPdf({ roundId, briefVersion: round.brief!.version!, pdfAttemptId });
   } catch {
     // Recovery is best-effort: a failure here must NOT fail the lock or skip updateRoundsIndex.
     await setBriefPdfStatus(roundId, "failed", { error: "enqueue_failed", expectAttemptId: pdfAttemptId, fromStatuses: ["pending", "processing"] }).catch(() => undefined);
-    const recovered = await readJson(getPrivateBlobClient(path), RoundSchema, path).catch(() => undefined);
+    const recovered = await readRoundOrNull(roundId).catch(() => undefined);
     if (recovered?.brief !== undefined) round.brief = recovered.brief;
   }
 
@@ -925,7 +925,7 @@ async function enqueueLockJobs(roundId: string, round: Round, pdfAttemptId: stri
       expectAttemptId: pureTrackAttemptId,
       fromStatuses: ["pending", "processing"],
     }).catch(() => undefined);
-    const recovered = await readJson(getPrivateBlobClient(path), RoundSchema, path).catch(() => undefined);
+    const recovered = await readRoundOrNull(roundId).catch(() => undefined);
     if (recovered?.pureTrack !== undefined) round.pureTrack = recovered.pureTrack;
   }
 }

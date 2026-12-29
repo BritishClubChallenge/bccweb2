@@ -16,7 +16,7 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import type { RoundBrief } from "@bccweb/types";
-import { BriefSchema, RoundSchema, BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
+import { BriefSchema, BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
@@ -25,7 +25,8 @@ import {
 import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { canViewRoundDetail, assertCanManageRound } from "../lib/roundAuth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { readRound } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
@@ -74,14 +75,11 @@ async function assertCanViewRound(
   caller: CallerIdentity,
   id: string,
 ): Promise<Round> {
-  const path = `rounds/${id}.json`;
   let round: Round;
   try {
-    round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
+    round = await readRound(id);
   } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
   if (!canViewRoundDetail(caller, round)) {
@@ -275,16 +273,7 @@ async function updateRoundBrief(
     throw new HttpError(403, "FORBIDDEN");
   }
 
-  const round = await readJson(
-    getPrivateBlobClient(`rounds/${id}.json`),
-    RoundSchema,
-    `rounds/${id}.json`,
-  ).catch((e: unknown) => {
-    if ((e as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw e;
-  });
+  const round = await readRound(id);
 
   assertCanManageRound(caller, round);
 
@@ -328,11 +317,7 @@ async function updateRoundBrief(
   }
 
   const merged = await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
-    const current = await readJson(
-      getPrivateBlobClient(`rounds/${id}.json`),
-      RoundSchema,
-      `rounds/${id}.json`,
-    );
+    const current = await readRound(id);
     if (current.status !== "Proposed" && current.status !== "Confirmed") {
       throw new HttpError(
         409,
@@ -370,16 +355,7 @@ async function regenerateRoundBriefPdf(
   const id = req.params["id"];
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
-  const round = await readJson(
-    getPrivateBlobClient(`rounds/${id}.json`),
-    RoundSchema,
-    `rounds/${id}.json`,
-  ).catch((e: unknown) => {
-    if ((e as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw e;
-  });
+  const round = await readRound(id);
 
   assertCanManageRound(caller, round);
 
@@ -449,16 +425,7 @@ async function uploadBriefImage(
 
   // Unleased read is for AUTH + lazy-create seed ONLY. The authoritative status
   // gate is re-read UNDER the round lease below (B3) — never trusted from here.
-  const round = await readJson(
-    getPrivateBlobClient(`rounds/${id}.json`),
-    RoundSchema,
-    `rounds/${id}.json`,
-  ).catch((e) => {
-    if ((e as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw e;
-  });
+  const round = await readRound(id);
 
   if (!caller.roles.includes("Admin") && !caller.roles.includes("RoundsCoord")) {
     throw new HttpError(403, "FORBIDDEN");
@@ -504,11 +471,7 @@ async function uploadBriefImage(
     // B3: re-read the round status UNDER the round lease and reject any frozen /
     // locked state HERE. imagePaths is material, so an append after T7 freezes
     // the hash would silently break the T8 lock assertion — gate it under lease.
-    const current = await readJson(
-      getPrivateBlobClient(`rounds/${id}.json`),
-      RoundSchema,
-      `rounds/${id}.json`,
-    );
+    const current = await readRound(id);
     if (current.status !== "Proposed" && current.status !== "Confirmed") {
       throw new HttpError(
         409,
@@ -552,16 +515,7 @@ async function deleteBriefImage(
   const n = Number(req.params["index"]);
   if (!id || !n) throw new HttpError(400, "BAD_REQUEST");
 
-  const round = await readJson(
-    getPrivateBlobClient(`rounds/${id}.json`),
-    RoundSchema,
-    `rounds/${id}.json`,
-  ).catch((e) => {
-    if ((e as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw e;
-  });
+  const round = await readRound(id);
 
   if (!caller.roles.includes("Admin") && !caller.roles.includes("RoundsCoord")) {
     throw new HttpError(403, "FORBIDDEN");
@@ -579,11 +533,7 @@ async function deleteBriefImage(
   await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
     // B3: gate the material imagePaths change on the round status, re-read here
     // under the round lease (never trusted from the unleased read above).
-    const current = await readJson(
-      getPrivateBlobClient(`rounds/${id}.json`),
-      RoundSchema,
-      `rounds/${id}.json`,
-    );
+    const current = await readRound(id);
     if (current.status !== "Proposed" && current.status !== "Confirmed") {
       throw new HttpError(
         409,

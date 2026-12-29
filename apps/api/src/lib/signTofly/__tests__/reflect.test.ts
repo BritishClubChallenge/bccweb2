@@ -100,7 +100,7 @@ describe("reflectRoundSignToFly", () => {
     const roundId = randomUUID();
 
     // When/Then: missing round acquisition/read errors are not swallowed.
-    await expect(reflectRoundSignToFly(roundId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reflectRoundSignToFly(roundId)).rejects.toMatchObject({ status: 404 });
   });
 });
 

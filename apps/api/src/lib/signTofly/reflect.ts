@@ -1,32 +1,33 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { BriefSchema, RoundSchema } from "@bccweb/schemas";
+import { BriefSchema } from "@bccweb/schemas";
 import type { RoundBrief } from "@bccweb/types";
 
-import { getPrivateBlobClient, withPrivateLeaseRetry } from "../blob.js";
-import { readJson, writePrivateJson } from "../blobJson.js";
+import { getPrivateBlobClient } from "../blob.js";
+import { readJson } from "../blobJson.js";
+import { mutateRoundRetry } from "../roundRecord.js";
 import { readRoundSignatureLedger } from "./resolution.js";
 
 type RoundBriefWithVersion = RoundBrief & { version?: number };
 
 export async function reflectRoundSignToFly(roundId: string): Promise<void> {
-  const roundPath = `rounds/${roundId}.json`;
+  await mutateRoundRetry(
+    roundId,
+    async (round) => {
+      if (round.status !== "BriefComplete") return false;
 
-  await withPrivateLeaseRetry(roundPath, async (leaseId) => {
-    const round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
-    if (round.status !== "BriefComplete") return;
+      const brief = await readBriefOrNull(roundId);
+      if (!brief) return false;
 
-    const brief = await readBriefOrNull(roundId);
-    if (!brief) return;
-
-    // List INSIDE the lease so an older reflect job cannot commit a stale
-    // signature snapshot after a newer reflect already materialized the round
-    // (cross-instance last-writer-wins would otherwise regress signToFly
-    // true -> false). The round lease serialises the snapshot with the write.
-    const ledger = await readRoundSignatureLedger(roundId);
-    const changed = ledger.resolveAgainst(brief).applyTo(round);
-    if (changed) await writePrivateJson(roundPath, RoundSchema, round, leaseId);
-  });
+      // List INSIDE the lease so an older reflect job cannot commit a stale
+      // signature snapshot after a newer reflect already materialized the round
+      // (cross-instance last-writer-wins would otherwise regress signToFly
+      // true -> false). The round lease serialises the snapshot with the write.
+      const ledger = await readRoundSignatureLedger(roundId);
+      return ledger.resolveAgainst(brief).applyTo(round);
+    },
+    { commit: (changed) => changed },
+  );
 }
 
 async function readBriefOrNull(roundId: string): Promise<RoundBriefWithVersion | null> {

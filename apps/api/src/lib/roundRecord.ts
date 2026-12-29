@@ -4,8 +4,9 @@
  * The round record (issue #282, expand step): the single owner of the round
  * and brief blob paths, of which blob lease primitive each operation takes, of
  * the brief rollback and its telemetry, and of per-operation missing-round
- * semantics. The round-write executor is its first and only consumer; the old
- * primitives remain for every other caller.
+ * semantics. #283 migrated the remaining round readers and writers onto it; the
+ * paths live in the `roundPaths.ts` leaf so `blob.ts` and `puretrackStatus.ts`
+ * can share them without a cycle.
  *
  * Per-operation semantics:
  *
