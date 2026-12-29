@@ -64,6 +64,11 @@ tests/load/.prepared-round.json
 logs/
 .worktrees/
 
+# mise local overrides (mise.lock itself is committed; these never are)
+mise.local.toml
+mise.local.lock
+.mise/locks/mise.local/
+
 # Platwrigt MCP
 .playwright-mcp/
 .claude

@@ -36,34 +36,61 @@ first. `make clean` deletes `dist/` + `*.tsbuildinfo` (stops stale incremental b
 
 ## Toolchain (pinned in `.mise.toml`)
 
-Node 24.16.0, Terraform `1` (`.mise.toml`; all `iac/` roots/modules pin
+Node 24.16.0, Terraform 1.17.3 (`.mise.toml`; all `iac/` roots/modules pin
 `required_version = "~> 1.11"`; Terraform is provisioned by mise in CI via the
 `./.github/actions/setup-node-mise` composite — there is no `hashicorp/setup-terraform`
 step anywhere in this repo), `azure-functions-core-tools`
-4.12.0, npm 11 (ships with Node 24). `mise install` brings these up.
+4.12.0, npm 11 (ships with Node 24). Every `.mise.toml` tool is an **exact pin**
+(matching `.npmrc`'s `save-exact`), so each bump is a reviewable PR. `mise install`
+brings them up, and `mise.lock` records the resolved versions with checksums, so CI
+installs them `--locked`.
 
 ## Dependency management
 
 One root [`package-lock.json`](package-lock.json) for the whole workspace graph — npm
-hoists + dedupes so shared tooling resolves to one version and there's a single
-audit/Dependabot surface. **Do not split per-app lockfiles** (breaks `@bccweb/*`
+hoists + dedupes so shared tooling resolves to one version and there's a single audit
+surface. **Do not split per-app lockfiles** (breaks `@bccweb/*`
 symlinking, drifts versions). [`.npmrc`](.npmrc): `engine-strict` + `save-exact`
-(no-caret). Dependency updates run through Dependabot: quarterly version updates
-are configured in [`.github/dependabot.yml`](.github/dependabot.yml), and
-lockfile-only security PRs come from the repo security-update setting (no config
-file needed) and are normally green and mergeable. The root npm entry is
-intentionally ungrouped: Dependabot computes an out-of-sync root
-`package-lock.json` for multi-dependency update PRs in this
-npm-workspaces/single-lockfile layout (`npm ci` fails EUSAGE; see broken PRs
-#151/#157/#199/#202), so individual PRs are the only shape that lands.
-Dependabot PRs that bump exact-pinned direct deps still arrive red for the same
-reason and are treated as notifications: carry the bump manually (exact pin +
-`npm install`), never merge the red PR. The `scripts/migrate` and
-`github-actions` entries remain grouped. Exception:
+(no-caret).
+
+Dependency updates run through **Renovate**, configured in
+[`renovate.json5`](renovate.json5) and validated with
+`npx --yes --package renovate renovate-config-validator`. Renovate is a GitHub App and must be installed
+on the org — without it the config is inert. Its control surface is the
+`Dependency Dashboard` issue (`:dependencyDashboard`, pulled in by
+`config:recommended`): it lists every pending update and lets you trigger any one
+immediately, on top of the quarterly schedule (`schedule:quarterly` = `* * 1 */3 *` =
+the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates are opt-in**
+via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
+automatically inside the window. Renovate regenerates `package-lock.json` inside the
+same PR, so the npm-workspaces/single-lockfile breakage Dependabot produced (`npm ci`
+EUSAGE; PRs #151/#157/#199/#202) no longer happens — individual bumps land green. Root
+npm updates are otherwise ungrouped, except where `config:recommended`'s ecosystem
+groups (monorepos, `@vitest/*`, …) combine siblings; `scripts/migrate` and
+`github-actions` are grouped. `ignorePaths` is overridden in `renovate.json5` so the
+byte-for-byte mirror at `iac/environment/tests/unit/stamp-fixture` moves with the stamp
+module it copies — CI diffs the two (`Check stamp fixture sync`), so leaving the fixture
+ignored (as `config:recommended` does by default) would turn every provider bump red. `@types/node` majors stay disabled — bump it by hand with
+the Node runtime (rationale in the rule's comment). Vulnerability fixes come from
+Renovate's GitHub vulnerability-alert integration and raise PRs immediately, outside
+the quarterly window (this repo has Dependabot *security* updates disabled).
+
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
 own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips it,
 `ci.yml` installs it separately for migration unit tests. See
 [scripts/AGENTS.md](scripts/AGENTS.md) for script-family guidance.
+
+mise-managed tools ([`.mise.toml`](.mise.toml)) are updated by Renovate's `mise` manager,
+which also maintains the committed [`mise.lock`](mise.lock) — something Dependabot could
+not touch. `azure-functions-core-tools` is the exception: mise resolves it to a vfox
+plugin path, which Renovate cannot read (it skips it as `unsupported-datasource`), so
+bump that pin by hand and re-run `mise lock`. `[settings] lockfile = true` keeps the lock current on `mise install`, and
+`jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
+exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
+result. Tools with no mise registry entry are declared with an explicit backend, e.g.
+`"npm:typescript-language-server" = "5.3.0"`, which puts an executable on `PATH` (a mise
+shim) rather than only in `node_modules/.bin`; `mise lock` writes their dependency
+sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.lock`.
 
 ## Build / Test / Dev
 
@@ -137,7 +164,7 @@ The bespoke, zero-dependency checker `scripts/spdx-header.mjs` enumerates tracke
 - **New file?** Run `npm run license:fix` to stamp or upgrade in place (idempotent). `npm run license:check` just verifies. `npm run license:test` runs the checker's own node:test suite.
 - **Enforcement is PRESENCE-ONLY**: requires the "British Club Challenge authors" copyright line and the `MPL-2.0` licence line; the year is informational and never policed.
 - **Scope**: `apps/**`, `packages/**`, `iac/**`, `scripts/**` (including the standalone `scripts/migrate/` package — the gate reaches past eslint's ignore of it) + root config files.
-- **Out of scope** (never stamped): JSON/`.jsonc` (no comment syntax), Markdown, declaration files (`*.d.ts`/`.d.mts`/`.d.cts`), `apps/web/index.html`, `.github/FUNDING.yml`, and anything gitignored.
+- **Out of scope** (never stamped): JSON/`.jsonc` (no comment syntax — `.json5` **is** stamped, because it supports `//` comments), Markdown, declaration files (`*.d.ts`/`*.d.mts`/`*.d.cts`), generated lockfiles (`mise.lock`, `.terraform.lock.hcl`, `.mise/locks/**`), `apps/web/index.html`, `.github/FUNDING.yml`, and anything gitignored.
 
 ## TypeScript Quirks
 

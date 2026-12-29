@@ -53,7 +53,8 @@ const BLOCK_CSS = { kind: "block", open: "/* ", close: " */" };
 // always wins over a shorter one it contains — e.g. `.tfvars.example` before
 // `.tfvars` before `.tf` (all `#`), and `.backend.hcl` / `.tftest.hcl` fall
 // through to the `.hcl` rule. Anything not listed here is out of scope (null):
-// JSON / .md / extensionless files are never stamped.
+// JSON / .md / extensionless files are never stamped. `.json5` IS listed: unlike
+// plain JSON it supports `//` comments (e.g. renovate.json5).
 const SUFFIX_STYLES = [
   [".tfvars.example", LINE_HASH],
   [".tfvars", LINE_HASH],
@@ -64,6 +65,7 @@ const SUFFIX_STYLES = [
   [".cts", LINE_SLASH],
   [".mjs", LINE_SLASH],
   [".cjs", LINE_SLASH],
+  [".json5", LINE_SLASH],
   [".hcl", LINE_HASH],
   [".yml", LINE_HASH],
   [".css", BLOCK_CSS],
@@ -99,6 +101,10 @@ export function isInScope(relPath) {
   // them) and match the `.hcl` rule below, so exclude them by basename before
   // the allowlist. Matches at any depth (iac/, iac/bootstrap/, modules/...).
   if (relPath.slice(relPath.lastIndexOf("/") + 1) === ".terraform.lock.hcl") return null;
+  // mise's lock dependency sidecars are generated/tool-managed (`mise lock`
+  // rewrites them, and mise.lock pins them by digest) and land under
+  // .mise/locks/ — exclude the whole tree, not just the YAML inside it.
+  if (relPath.startsWith(".mise/locks/")) return null;
 
   // 2. Positive allowlist — longest suffix wins.
   for (const [suffix, style] of SUFFIX_STYLES) {
