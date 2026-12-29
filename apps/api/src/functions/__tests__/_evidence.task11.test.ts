@@ -3,11 +3,12 @@
 /**
  * Evidence harness for Task 11 (mutationRateLimit application).
  *
- * Captures status codes for:
- *   - 31x PUT to a standard mutating handler  -> .omo/evidence/task-11-standard-burst.txt
- *   - 6x POST to a heavy mutating handler    -> .omo/evidence/task-11-heavy-burst.txt
- *
  * Asserts ≥1 429 in each burst. Run as part of `make test`.
+ *
+ * Status codes are captured only when `BCC_EVIDENCE_DIR` is set (see
+ * helpers/evidence.ts); with it unset the test writes nothing:
+ *   - 31x PUT to a standard mutating handler  -> <BCC_EVIDENCE_DIR>/task-11-standard-burst.txt
+ *   - 6x POST to a heavy mutating handler     -> <BCC_EVIDENCE_DIR>/task-11-heavy-burst.txt
  */
 
 import { randomUUID } from "crypto";
