@@ -273,10 +273,11 @@ don't re-read the source.
   `round-briefs/` path templates; n2 says the record never contains the substring naming the
   executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
   from the executor onto `roundRecord.ts`.
-- `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the zero-allowlist structural
-  gate: it asserts the non-test modules matching the round-path patterns (template,
-  quoted prefix and concatenation, with a self-test that a `rounds/{id}` route template
-  does not match), the private round-loader declarations, the literal `prefix: "rounds/"`
+- `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural gate: rows (a)
+  and (c) are zero-allowlist, rows (b) and (d) are exact membership sets that must never
+  grow. It asserts the non-test modules matching the round-path patterns (template,
+  quoted/backticked prefix, single/double-quoted or dynamic imports, concatenation, with
+  a self-test that a `rounds/{id}` route template does not match), the private round-loader declarations, the literal `prefix: "rounds/"`
   listing and the `roundPaths.js` importers each equal a hard-coded set — round-path
   literals `[]` (owners excluded), loaders `["lib/roundTransitions.ts"]`, literal
   listings `[]` (`prefix: roundsPrefix()` is allowed and row (d) accounts for it), leaf

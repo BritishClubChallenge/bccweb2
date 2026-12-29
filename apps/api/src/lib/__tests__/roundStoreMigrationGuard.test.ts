@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 /**
  * Structural gate for the round store: the round record (`lib/roundRecord.ts`)
- * and its path leaf (`lib/roundPaths.ts`) own round storage access. Every row
- * below is a zero-allowlist property (the owner pair is excluded), so a
- * non-owner module that constructs a round path or reaches round storage
- * directly fails the build. Set equality (not `toContain`) keeps the gate exact
- * and makes any intentional ownership change a deliberate edit here.
+ * and its path leaf (`lib/roundPaths.ts`) own round storage access. Rows (a)
+ * and (c) are zero-allowlist properties (the owner pair is excluded): no
+ * non-owner module builds a round path or lists with a literal round prefix.
+ * Rows (b) and (d) are exact membership sets (one loader, the four leaf
+ * importers) that must never grow, so a non-owner module that reaches round
+ * storage directly fails the build. Set equality (not `toContain`) keeps the
+ * gate exact and makes any intentional ownership change a deliberate edit here.
  *
  * Known limit: these rows cannot catch a fully obfuscated path
  * (`["rounds", id + ".json"].join("/")`) or a new raw-container round access;
@@ -71,8 +73,8 @@ function filesMatchingAny(patterns: RegExp[]): string[] {
  */
 const ROUND_PATH_PATTERNS: RegExp[] = [
   /`rounds\/\$\{/,
-  /["']rounds\/["']/,
-  /["']rounds\/["']\s*\+/,
+  /["'`]rounds\/["'`]/,
+  /["'`]rounds\/["'`]\s*\+/,
 ];
 
 describe("round store migration gate (issue #283, zero-allowlist in #284)", () => {
@@ -104,14 +106,15 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
   it("(c) no non-owner module lists with a literal round prefix", () => {
     // Only the quoted literal is forbidden; `prefix: roundsPrefix()` in
     // `functions/puretrack.ts` is allowed and is accounted for by row (d).
-    expect(filesMatching(/prefix:\s*"rounds\/"/)).toEqual([]);
+    expect(filesMatching(/prefix:\s*["'`]rounds\/["'`]/)).toEqual([]);
   });
 
   it("(d) roundPaths.js importers match the settled allowlist", () => {
     // A literal-only check could be bypassed by importing `roundPath(id)` from
     // the leaf instead of building the template; pin every importer (the record
     // itself is an OWNER and excluded). Set equality: the set must never grow.
-    expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([
+    // Single-quoted and dynamic imports ("./roundPaths.js") are covered too.
+    expect(filesMatching(/["'][^"']*roundPaths\.js["']/)).toEqual([
       "functions/puretrack.ts",
       "functions/roundsMutate.ts",
       "lib/blob.ts",
