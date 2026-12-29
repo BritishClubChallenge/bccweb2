@@ -45,10 +45,14 @@
   prConcurrentLimit: 10,
   prHourlyLimit: 0,
 
-  // Refresh the lockfiles (root npm workspaces + scripts/migrate) quarterly — a
-  // deliberate exception to the monthly schedule above. This is the update that
+  // Refresh the lockfiles (root npm workspaces + scripts/migrate + mise) quarterly —
+  // a deliberate exception to the monthly schedule above. This is the update that
   // re-resolves the whole tree, so it is by far the churniest and the one least
-  // worth paying for monthly.
+  // worth paying for monthly. It is the only thing that refreshes transitive npm
+  // entries inside their parents' ranges. Terraform is excluded below: its
+  // required_providers are `~>` ranges, so the per-provider `*-lockfile` branches
+  // already bump .terraform.lock.hcl, and letting maintenance do it too just
+  // produces duplicate, conflicting PRs.
   lockFileMaintenance: {
     enabled: true,
     schedule: ["* * 1 */3 *"],
@@ -78,6 +82,17 @@
   ],
 
   packageRules: [
+    // Lockfile maintenance covers npm + mise only. The terraform manager's
+    // .terraform.lock.hcl bumps are already raised per provider (azapi, local,
+    // random) within the `~>` constraints in required_providers, so including
+    // terraform here duplicated those updates in the quarterly PR. This does
+    // not affect those normal provider update branches — only the
+    // lockFileMaintenance branch for terraform.
+    {
+      matchManagers: ["terraform"],
+      lockFileMaintenance: { enabled: false },
+    },
+
     // ── Commit scopes, mirroring the pre-Renovate history ────────────────────
     {
       matchManagers: ["npm"],
