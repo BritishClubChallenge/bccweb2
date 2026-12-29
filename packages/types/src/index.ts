@@ -58,6 +58,17 @@ export {
 } from "./roundWorkflow.js";
 export type { RoundWorkflowAction, RoundWorkflowActionSpec } from "./roundWorkflow.js";
 
+export {
+  ROUND_GATE_CODES,
+  isRoundGateCode,
+  isRoundGateSlot,
+} from "./roundGates.js";
+export type {
+  RoundGateCode,
+  RoundGateSlot,
+  RoundGateFailure,
+} from "./roundGates.js";
+
 export const PILOT_SLOT_STATUSES = ["Empty", "Filled"] as const;
 export type PilotSlotStatus = (typeof PILOT_SLOT_STATUSES)[number];
 

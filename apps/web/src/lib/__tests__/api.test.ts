@@ -216,5 +216,44 @@ describe("api", () => {
       expect(err.detail).toBe("pilot not found");
       expect(err.message).toBe("Not Found");
     });
+
+    it("keeps the parsed JSON error body, including structured slots", async () => {
+      const errorBody = {
+        error: "Conflict",
+        code: "SIGNATURES_INCOMPLETE",
+        detail: "1 filled slot not signed to fly",
+        slots: [{ teamId: "t1", teamName: "Alpha", placeInTeam: 1, pilotId: "p1" }],
+      };
+      fetchSpy.mockResolvedValue(makeJsonResponse(409, errorBody));
+
+      let thrown: unknown;
+      try {
+        await api.post("rounds/r1/lock");
+      } catch (err) {
+        thrown = err;
+      }
+
+      const err = thrown as ApiError;
+      expect(err.code).toBe("SIGNATURES_INCOMPLETE");
+      expect(err.detail).toBe("1 filled slot not signed to fly");
+      expect(err.body).toEqual(errorBody);
+    });
+
+    it("leaves body undefined when the error response is not JSON", async () => {
+      fetchSpy.mockResolvedValue(
+        new Response("boom", { status: 500, headers: { "Content-Type": "text/plain" } })
+      );
+
+      let thrown: unknown;
+      try {
+        await api.get("rounds/r1");
+      } catch (err) {
+        thrown = err;
+      }
+
+      const err = thrown as ApiError;
+      expect(err.body).toBeUndefined();
+      expect(err.code).toBe("INTERNAL");
+    });
   });
 });

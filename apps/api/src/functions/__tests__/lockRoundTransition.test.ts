@@ -767,7 +767,7 @@ describe("lockRound contract characterisation (issue 275, red-first)", () => {
     expect(await bytes(`round-briefs/${ctx.roundId}.json`)).toEqual(briefBefore);
   });
 
-  it("d4 an unsigned Filled slot -> 409 SIGNATURES_INCOMPLETE naming the slot", async () => {
+  it("d4 an unsigned Filled slot -> 409 SIGNATURES_INCOMPLETE reporting the slot", async () => {
     const ctx = await seedLockable({ signed: false });
     const roundBefore = await bytes(`rounds/${ctx.roundId}.json`);
     const admin = { id: ctx.adminUserId, email: ctx.adminEmail };
@@ -778,8 +778,19 @@ describe("lockRound contract characterisation (issue 275, red-first)", () => {
     expect(res.jsonBody).toEqual({
       error: "Conflict",
       code: "SIGNATURES_INCOMPLETE",
-      detail: `Unsigned slots: Alpha #1 (${ctx.pilotId})`,
+      detail: "1 filled slot not signed to fly",
+      slots: [
+        {
+          teamId: ctx.teamId,
+          teamName: "Alpha",
+          placeInTeam: 1,
+          pilotId: ctx.pilotId,
+        },
+      ],
     });
+    const unsignedDetail = (res.jsonBody as { detail: string }).detail;
+    expect(unsignedDetail).not.toContain(ctx.pilotId);
+    expect(unsignedDetail).not.toContain("Alpha");
     expect(await bytes(`rounds/${ctx.roundId}.json`)).toEqual(roundBefore);
   });
 

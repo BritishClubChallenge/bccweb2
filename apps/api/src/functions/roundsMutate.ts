@@ -43,6 +43,7 @@ import type {
   BriefVersion,
 } from "@bccweb/types";
 import {
+  ROUND_GATE_CODES,
   ROUND_WORKFLOW,
   normalizeStatus,
   isRosterFrozen,
@@ -75,7 +76,7 @@ import {
   setPureTrackStatus,
 } from "../lib/puretrackStatus.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
-import { findUnaccountedSlots, formatSlotRefs } from "../lib/roundGates.js";
+import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
 import { computeBriefHash, MATERIAL_BRIEF_FIELDS } from "../lib/signTofly/briefVersion.js";
 import { readRoundSignatureLedger, type SignToFlyResolution, type SignatureLedgerView } from "../lib/signTofly/resolution.js";
 
@@ -854,11 +855,7 @@ async function readLockLedger(roundId: string): Promise<SignatureLedgerView> {
 function assertEverySlotSigned(round: Round, resolution: SignToFlyResolution): void {
   const unsigned = resolution.unsignedSlots(round);
   if (unsigned.length > 0) {
-    throw new HttpError(
-      409,
-      "SIGNATURES_INCOMPLETE",
-      `Unsigned slots: ${formatSlotRefs(unsigned)}`,
-    );
+    throw roundGateError(ROUND_GATE_CODES.signaturesIncomplete, unsigned);
   }
 }
 
@@ -1090,11 +1087,7 @@ function uncancelRound(
 function assertEverySlotAccountedFor(round: Round): void {
   const unaccounted = findUnaccountedSlots(round);
   if (unaccounted.length > 0) {
-    throw new HttpError(
-      409,
-      "PILOTS_NOT_ACCOUNTED_FOR",
-      `Unaccounted-for slots: ${formatSlotRefs(unaccounted)}`,
-    );
+    throw roundGateError(ROUND_GATE_CODES.pilotsNotAccountedFor, unaccounted);
   }
 }
 

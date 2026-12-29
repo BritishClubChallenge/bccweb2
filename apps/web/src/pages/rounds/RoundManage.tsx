@@ -21,6 +21,8 @@ import { BriefForm } from "./RoundBriefForm.js";
 import { RoundWorkflowActions } from "./RoundWorkflowActions.js";
 import { RoundTeamsList } from "./RoundTeamsList.js";
 import { RoundManageHeader } from "./RoundManageHeader.js";
+import { parseRoundGateFailure } from "./roundGateFailure.js";
+import type { RoundActionError } from "./roundGateFailure.js";
 
 export default function RoundManage() {
   const { id } = useParams<{ id: string }>();
@@ -35,7 +37,7 @@ export default function RoundManage() {
   const { data: clubs } = useBlob<ClubSummary[]>("clubs.json");
   const { data: clubTeams } = useBlob<ClubTeamSummary[]>("club-teams.json");
 
-  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<RoundActionError | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [confirmModal, setConfirmModal] = useState<{ label: string; action: RoundWorkflowAction; count: number } | null>(null);
 
@@ -161,7 +163,14 @@ export default function RoundManage() {
       await fn();
       await loadRound();
     } catch (ex) {
-      setActionErr(ex instanceof ApiError ? (ex.detail ?? ex.message) : ex instanceof Error ? ex.message : "Action failed");
+      setActionErr(
+        parseRoundGateFailure(ex) ??
+          (ex instanceof ApiError
+            ? (ex.detail ?? ex.message)
+            : ex instanceof Error
+              ? ex.message
+              : "Action failed"),
+      );
     } finally {
       setActionBusy(null);
     }
@@ -231,6 +240,7 @@ export default function RoundManage() {
         canOverrideSign={canOverrideSign}
         actionBusy={actionBusy}
         actionErr={actionErr}
+        pilotsIndex={pilotsIndex ?? null}
         confirmModal={confirmModal}
         setActionErr={setActionErr}
         setActionBusy={setActionBusy}

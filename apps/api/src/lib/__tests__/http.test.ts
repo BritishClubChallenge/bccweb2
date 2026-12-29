@@ -107,4 +107,56 @@ describe("withErrorHandler", () => {
     expect(ctx.error).toHaveBeenCalledTimes(1);
     expect(ctx.error).toHaveBeenCalledWith("Blob shape invalid at foo/bar.json (schema: FooSchema)", issues);
   });
+
+  test("HttpError extensions are spread into the body", async () => {
+    const handler = withErrorHandler(async () => {
+      throw new HttpError(409, "X", "d", undefined, { slots: [{ a: 1 }] });
+    });
+
+    const res = await handler(makeReq(), makeCtx());
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "X",
+      requestId: "req-123",
+      detail: "d",
+      slots: [{ a: 1 }],
+    });
+  });
+
+  test("reserved extension keys are dropped and cannot resurrect detail", async () => {
+    const handler = withErrorHandler(async () => {
+      throw new HttpError(409, "X", undefined, undefined, {
+        code: "EVIL",
+        error: "E",
+        requestId: "R",
+        detail: "leak",
+        extra: 1,
+      } as never);
+    });
+
+    const res = await handler(makeReq(), makeCtx());
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "X",
+      requestId: "req-123",
+      extra: 1,
+    });
+    expect(res.jsonBody).not.toHaveProperty("detail");
+  });
+
+  test("headers still apply when extensions are passed", async () => {
+    const handler = withErrorHandler(async () => {
+      throw new HttpError(409, "X", "d", { "x-test": "1" }, { extra: 1 });
+    });
+
+    const res = await handler(makeReq(), makeCtx());
+    expect(res.headers).toEqual({ "x-test": "1" });
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "X",
+      requestId: "req-123",
+      detail: "d",
+      extra: 1,
+    });
+  });
 });

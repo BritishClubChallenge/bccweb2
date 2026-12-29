@@ -524,16 +524,24 @@ describe("lockRound async brief PDF queue", () => {
     expect(entry?.status).toBe("Locked");
   });
 
-  it("returns 409 SIGNATURES_INCOMPLETE naming unsigned slots when a Filled slot is unsigned", async () => {
+  it("returns 409 SIGNATURES_INCOMPLETE reporting unsigned slots when a Filled slot is unsigned", async () => {
     const ctx = await seedBriefCompleteRound({ seedSignature: false });
     await writePrivateJson(`round-briefs/${ctx.roundId}.json`, frozenBrief(ctx));
 
     const res = await lock(ctx);
 
     expect(res.status).toBe(409);
-    const body = res.jsonBody as { code: string; detail?: string };
-    expect(body.code).toBe("SIGNATURES_INCOMPLETE");
-    expect(body.detail).toContain(`Alpha #1 (${ctx.pilotId})`);
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "SIGNATURES_INCOMPLETE",
+      detail: "1 filled slot not signed to fly",
+      slots: [
+        { teamId: ctx.teamId, teamName: "Alpha", placeInTeam: 1, pilotId: ctx.pilotId },
+      ],
+    });
+    const unsignedDetail = (res.jsonBody as { detail: string }).detail;
+    expect(unsignedDetail).not.toContain(ctx.pilotId);
+    expect(unsignedDetail).not.toContain("Alpha");
     const round = await readRequiredRound(ctx.roundId);
     expect(round.status).toBe("BriefComplete");
     expect(enqueueBriefPdf).not.toHaveBeenCalled();
@@ -586,9 +594,14 @@ describe("lockRound async brief PDF queue", () => {
     const res = await lock(ctx);
 
     expect(res.status).toBe(409);
-    const body = res.jsonBody as { code: string; detail?: string };
-    expect(body.code).toBe("SIGNATURES_INCOMPLETE");
-    expect(body.detail).toContain("Alpha #1");
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "SIGNATURES_INCOMPLETE",
+      detail: "1 filled slot not signed to fly",
+      slots: [
+        { teamId: ctx.teamId, teamName: "Alpha", placeInTeam: 1, pilotId: ctx.pilotId },
+      ],
+    });
   });
 
   it("treats a signature by a different pilot in the same slot as unsigned", async () => {
@@ -618,9 +631,14 @@ describe("lockRound async brief PDF queue", () => {
     const res = await lock(ctx);
 
     expect(res.status).toBe(409);
-    const body = res.jsonBody as { code: string; detail?: string };
-    expect(body.code).toBe("SIGNATURES_INCOMPLETE");
-    expect(body.detail).toContain(`Alpha #1 (${ctx.pilotId})`);
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "SIGNATURES_INCOMPLETE",
+      detail: "1 filled slot not signed to fly",
+      slots: [
+        { teamId: ctx.teamId, teamName: "Alpha", placeInTeam: 1, pilotId: ctx.pilotId },
+      ],
+    });
     const round = await readRequiredRound(ctx.roundId);
     expect(round.status).toBe("BriefComplete");
   });

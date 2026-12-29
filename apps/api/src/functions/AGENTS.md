@@ -24,6 +24,8 @@ gotchas, and root [AGENTS.md](../../../../AGENTS.md) for the overall architectur
 - Throw `HttpError(status, code, detail?)` for expected failures → normalized to
   `{ error, code, requestId, detail? }` by `withErrorHandler` ([../lib/http.ts](../lib/http.ts)).
 - `BlobShapeError` → `500 { error:"DATA_SHAPE_INVALID", path, schema }` (no field values).
+- The body may carry typed extension fields (e.g. the lock/complete gate `slots`) passed via
+  `HttpError.extensions`; the reserved `error`/`code`/`requestId`/`detail` keys cannot be overridden.
 - Local validation may still `return` an explicit `409/400` jsonBody (see `rescoreRound.ts`).
   `withErrorHandler` keeps only its `code` and `detail` and replaces `error` with the status
   text, so put the human-readable message in `detail` (or throw `HttpError`).

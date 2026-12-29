@@ -6,7 +6,8 @@
  * Features:
  * - Attaches JWT access token as Authorization: Bearer header
  * - 401 auto-refresh with single-flight singleton: one refresh for N concurrent callers
- * - Typed ApiError with code/status/requestId/detail matching the server error shape
+ * - Typed ApiError with code/status/requestId/detail matching the server error shape,
+ *   plus `body` — the parsed JSON error body (e.g. the round-gate `slots`)
  */
 
 const ACCESS_TOKEN_KEY = "bcc_access_token";
@@ -29,7 +30,9 @@ export class ApiError extends Error {
     public readonly code: string,
     message: string,
     public readonly requestId?: string,
-    public readonly detail?: string
+    public readonly detail?: string,
+    /** The parsed JSON error body, when the response carried one. */
+    public readonly body?: unknown
   ) {
     super(message);
     this.name = "ApiError";
@@ -132,18 +135,22 @@ async function apiFetch<T>(
   }
 
   if (!response.ok) {
-    let body: Partial<ApiErrorBody> = {};
+    let parsed: unknown;
     try {
-      body = (await response.json()) as ApiErrorBody;
+      parsed = await response.json();
     } catch {
       // ignore parse errors
     }
+    const body = (
+      parsed !== null && typeof parsed === "object" ? parsed : {}
+    ) as Partial<ApiErrorBody>;
     throw new ApiError(
       response.status,
       body.code ?? defaultCode(response.status),
       body.error ?? `API error ${response.status}`,
       body.requestId,
-      body.detail
+      body.detail,
+      parsed
     );
   }
 

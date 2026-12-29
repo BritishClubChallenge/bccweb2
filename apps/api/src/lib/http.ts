@@ -16,6 +16,20 @@ export class BlobShapeError extends Error {
   }
 }
 
+/**
+ * Extra fields carried into a thrown `HttpError`'s response body. Typed per
+ * error code in `@bccweb/types` (e.g. the round-gate `slots`). The reserved
+ * standard body keys can never be supplied — the type forbids them and the
+ * runtime drops them — so a caller cannot spoof `error`/`code`/`requestId`/
+ * `detail`.
+ */
+export type HttpErrorExtensions = Readonly<Record<string, unknown>> & {
+  readonly error?: never;
+  readonly code?: never;
+  readonly requestId?: never;
+  readonly detail?: never;
+};
+
 export class HttpError extends Error {
   public headers?: Record<string, string>;
 
@@ -23,13 +37,16 @@ export class HttpError extends Error {
     public status: number,
     public code: string,
     public detail?: string,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    public readonly extensions?: HttpErrorExtensions
   ) {
     super(detail ?? code);
     this.name = "HttpError";
     if (headers) this.headers = headers;
   }
 }
+
+const RESERVED_ERROR_BODY_KEYS = new Set(["error", "code", "requestId", "detail"]);
 
 export type HttpHandler = (
   req: HttpRequest,
@@ -88,6 +105,8 @@ export function withErrorHandler(handler: HttpHandler): HttpHandler {
   return async (req, ctx) => {
     try {
       const response = await handler(req, ctx);
+      // Extensions travel only on thrown `HttpError` (below), never on a
+      // returned `status >= 400` body — this branch stays as-is.
       if (response.status !== undefined && response.status >= 400) {
         const body = response.jsonBody as { code?: string; detail?: string } | undefined;
         return {
@@ -115,10 +134,16 @@ export function withErrorHandler(handler: HttpHandler): HttpHandler {
       }
 
       if (err instanceof HttpError) {
+        const extra = Object.fromEntries(
+          Object.entries(err.extensions ?? {}).filter(
+            ([key]) => !RESERVED_ERROR_BODY_KEYS.has(key)
+          )
+        );
         return {
           status: err.status,
           ...(err.headers ? { headers: err.headers } : {}),
           jsonBody: {
+            ...extra,
             error: shortErrorMessage(err.status),
             code: err.code,
             requestId: ctx.invocationId,
