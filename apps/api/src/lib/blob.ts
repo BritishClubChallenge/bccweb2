@@ -79,7 +79,9 @@ function getPrivateContainer(): ContainerClient {
 // all such sinks; handlers still validate ids too. The eight documented raw-container
 // seams (puretrack, puretrackGroups, clubs, seasonClubs, signTofly/wording,
 // signTofly/ledger prefix listing, auditLog, admin config) intentionally bypass these
-// accessors because none of them interpolates user input into a path. Note: `.` and `..`
+// accessors because none of them interpolates user input into a path; none of them may
+// acquire a round path — the round family is reached only through the `roundPaths.ts`
+// leaf, whose builders validate each id at build time. Note: `.` and `..`
 // satisfy the charset class (dots are in it), so the explicit dot-segment checks stay
 // load-bearing — do not fold them into the regex.
 export { assertSafeBlobPath } from "./blobPath.js";
@@ -460,7 +462,8 @@ async function withLeaseRenewingOnClient<T>(
  * caller create-or-skips it (`writePrivateBlob(..., { ifNoneMatch: "*" })`)
  * BEFORE calling this. This is the single cross-blob lease primitive the brief
  * edit / brief-complete / signature flows route through, so the round→brief
- * ordering is defined in exactly one place.
+ * ordering is defined in exactly one place. The round and brief paths come from
+ * the `roundPaths.ts` leaf, which validates the id at build time.
  */
 export async function withRoundAndBriefLease<T>(
   roundId: string,

@@ -69,6 +69,7 @@ import { readJson, writeJson, writePrivateJson } from "../lib/blobJson.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { applyRoundWrite } from "../lib/roundTransitions.js";
 import { readRoundOrNull } from "../lib/roundRecord.js";
+import { roundPath } from "../lib/roundPaths.js";
 import { recomputeSeason } from "../lib/recompute.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
 import { enqueueBriefPdf, enqueuePureTrackGroupJob } from "../lib/queue.js";
@@ -250,7 +251,7 @@ function createRound(
       };
 
       // Write primary round blob
-      await writePrivateJson(`rounds/${id}.json`, RoundSchema, round);
+      await writePrivateJson(roundPath(id), RoundSchema, round);
 
       // Append round ID to season (with lease for atomicity)
       try {

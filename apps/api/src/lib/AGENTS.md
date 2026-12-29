@@ -42,7 +42,9 @@ don't re-read the source.
   The eight documented raw-container seams — `puretrack.ts`, `puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
   listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
-  interpolates user input into a path.
+  interpolates user input into a path. None of them may acquire a round path: the round
+  family is reached only through the `roundPaths.ts` leaf, which validates each id when
+  it builds the path.
 - `readBlob(client)` raw JSON parse (missing → Azure 404). `writeBlob(path,data,leaseId?,{ifNoneMatch?})`.
 - `writePrivateBlob(path,data,leaseId?,{ifNoneMatch?})` — `ifNoneMatch:"*"` = create-only.
 - `ensureJsonIndexBlob` / `ensurePrivateJsonIndexBlob(path,seed)` — create-only seed (409/412 = no-op).
