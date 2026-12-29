@@ -5,6 +5,13 @@
 # resolving a newer version at install time.
 [tools]
 node = "24.16.0"
+# Pinned separately even though Node bundles an npm: it makes the version we
+# actually run visible and gives Renovate something to track, instead of npm
+# moving only when Node's bundle does. Currently the same version Node 24.16.0
+# ships, so this changes nothing in practice. package.json's engines.npm pins the
+# same version; the two are grouped in .github/renovate.json5 so a bump cannot
+# leave them disagreeing under engine-strict.
+"npm:npm" = "11.13.0"
 terraform = "1.17.3"
 # Renovate cannot resolve this one: mise maps it to the vfox plugin
 # `jdx/vfox-azure-functions-core-tools`, and Renovate's mise manager does not support

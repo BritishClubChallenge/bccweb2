@@ -115,6 +115,22 @@
       groupName: "github actions",
     },
 
+    // ── The runtime and the places it is declared move together ───────────────
+    // `.mise.toml`'s node pin, package.json's engines.node and @types/node are
+    // three statements of one fact. `group:recommended`'s `group:nodeJs` only
+    // labels them "Node.js" — it sets no groupName, so without this they arrive as
+    // separate PRs and can be merged out of step.
+    {
+      matchDepNames: ["node", "@types/node"],
+      groupName: "node",
+    },
+    // Same for npm: `.mise.toml` pins it exactly while engines.npm is a floor, so
+    // bumping one alone leaves engine-strict failing on the next install.
+    {
+      matchDepNames: ["npm"],
+      groupName: "npm",
+    },
+
     // ── @types/node stays tied to the pinned Node runtime ────────────────────
     // A @types/node major describes APIs the pinned Node host does not have: it
     // type-checks green and can fail at runtime. Bump it by hand together with
