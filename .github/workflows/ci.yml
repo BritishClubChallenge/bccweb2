@@ -60,6 +60,10 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # Dead code (unused files, exports, dependencies) — fails the build. Config: knip.json
+      - name: Dead code (knip)
+        run: npm run knip
+
   # ── 1. Tests ───────────────────────────────────────────────────────────────────
   # Test entrypoints own a fresh in-memory Azurite via scripts/with-azurite.mjs
   # (started when absent, reused when already running). Tests talk to it on

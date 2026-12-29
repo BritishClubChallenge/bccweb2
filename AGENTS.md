@@ -144,6 +144,16 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 | `make clean`     | Removes `dist/` AND `*.tsbuildinfo`.                                      |
 | `npm run e2e`    | Playwright (`tests/e2e/playwright.config.ts`, base URL `:5173`).          |
 | `npm run lint`   | eslint all workspaces + `tests/e2e` + `scripts`; each workspace has its own `lint` (`eslint src --max-warnings 0`), then the SPDX header check (`license:check`). |
+| `npm run knip`   | Dead-code check (knip, configured in [`knip.json`](knip.json)): unused files, exports, types and dependencies. Runs in CI's lint job and fails the build on findings. |
+
+**Dead-code check:** `npm run knip` runs knip (root devDependency, `knip.json`).
+`scripts/**` and `tests/load/**/*.mjs` are declared entry points (`tests/load/*.js` is ignored —
+k6 runtime imports, not npm); `ignoreExportsUsedInFile` is on so an export used only in its own
+file is not a finding. Two suppressions remain (listed in `knip.json`, explained here):
+`ignoreDependencies: ["mssql"]` (used only by the standalone `scripts/migrate` package, which
+sits outside the npm workspaces and keeps its own lockfile) and `ignoreBinaries: ["func"]`
+(the Azure Functions Core Tools run from mise, not npm). Deps are declared where they are
+used (`bcryptjs` at the root for the scripts, `typescript` in every package that runs `tsc`).
 
 Single-file: `node scripts/with-azurite.mjs -- npx vitest run path/to/file.test.ts`.
 Watch: `npm run test:watch` (both manage Azurite).
@@ -389,8 +399,9 @@ the full procedure.
 
 CI (`.github/workflows/`) is DRY: three composite actions (`.github/actions/{setup-node-mise,
 azurite,tf-setup}`) plus two reusable workflows (`deploy-app.yml`, `terraform-run.yml`) that the
-thin per-trigger workflows call. `ci.yml` (every PR/push to `main`: typecheck, lint, full build,
-Vitest incl. heavy tests with Azurite, plus a `terraform-contracts` job —
+thin per-trigger workflows call. `ci.yml` (every PR/push to `main`: typecheck, lint (incl. the
+knip dead-code check), full build, Vitest incl. heavy tests with Azurite, plus a
+`terraform-contracts` job —
 offline Terraform unit tests, fixture-sync diff, and the shared-resource/stamp-storage-split
 contract scripts); `deploy-staging.yml` (push to `main` → `staging`, via `deploy-app.yml`);
 `deploy-prod.yml` (GitHub release → `prod`, via `deploy-app.yml`); `terraform.yml` calls
