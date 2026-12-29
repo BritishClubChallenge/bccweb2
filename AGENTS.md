@@ -87,8 +87,8 @@ Three things are load-bearing, and each is commented at its site:
 
 Renovate's control surface is the `Dependency Dashboard` issue (`:dependencyDashboard`,
 pulled in by `config:recommended`): it lists every pending update and lets you trigger
-any one immediately, on top of the quarterly schedule (`schedule:quarterly` =
-`* * 1 */3 *` = the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates
+any one immediately, on top of the monthly schedule (`schedule:monthly` =
+`* 0-3 1 * *` = the 1st of each month; lockfile maintenance stays quarterly). **Major updates
 are opt-in** via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
 automatically inside the window. Renovate regenerates `package-lock.json` inside the
 same PR, so the npm-workspaces/single-lockfile breakage Dependabot produced (`npm ci`
@@ -104,7 +104,7 @@ the rule's comment). The mise `node` pin, `engines.node` and `@types/node` are g
 `node`, and the mise `npm` pin with `engines.npm` as `npm`, so a runtime and its
 declarations cannot be merged out of step (`group:nodeJs` only labels those "Node.js"; it
 sets no group name). Security fixes come from OSV and are raised immediately, outside the
-quarterly window.
+schedule window.
 
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
 own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips it,
