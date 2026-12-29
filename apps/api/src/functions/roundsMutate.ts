@@ -48,7 +48,6 @@ import {
   rosterFrozenReason,
 } from "@bccweb/types";
 import {
-  BriefSchema,
   ConfigSchema,
   PilotSchema,
   RoundSchema,
@@ -79,7 +78,7 @@ import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
 import {
   assertFrozenBriefIntact,
   buildBriefTeams,
-  buildInitialBrief,
+  createBriefFromRound,
   freezeBrief,
   mergeBriefForLock,
   readBriefOrNull,
@@ -88,7 +87,7 @@ import {
 import { readRoundSignatureLedger, type SignToFlyResolution, type SignatureLedgerView } from "../lib/signTofly/resolution.js";
 
 // Re-exported for the tests that import the seed builder from this module.
-export { buildInitialBrief };
+export { buildInitialBrief } from "../lib/roundBrief.js";
 
 // Schemas for blobs without dedicated re-exports.
 const ClubRefSchema = z
@@ -277,13 +276,10 @@ function createRound(
       // recoverable via lazy-create on first edit/image (T6/T9). ifNoneMatch:"*" is
       // atomic create-or-skip, so it never clobbers a brief that already exists.
       try {
-        const brief = await buildInitialBrief(round, {
+        await createBriefFromRound(round, {
           briefingTime: body.briefingTime,
           checkInByTime: body.checkInByTime,
           landByTime: body.landByTime,
-        });
-        await writePrivateJson(`round-briefs/${round.id}.json`, BriefSchema, brief, undefined, {
-          ifNoneMatch: "*",
         });
       } catch (briefErr) {
         ctx.warn(`[createRound:${round.id}] Eager brief creation failed (recoverable):`, briefErr);

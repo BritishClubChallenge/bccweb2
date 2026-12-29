@@ -16,13 +16,12 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import type { RoundBrief } from "@bccweb/types";
-import { BriefSchema, BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
+import { BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
   withRoundAndBriefLease,
 } from "../lib/blob.js";
-import { writePrivateJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { canViewRoundDetail, assertCanManageRound } from "../lib/roundAuth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
@@ -30,7 +29,7 @@ import { readRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
-import { buildInitialBrief, readBriefOrNull, writeBrief } from "../lib/roundBrief.js";
+import { createBriefFromRound, readBriefOrNull, writeBrief } from "../lib/roundBrief.js";
 import {
   briefImagePath,
   briefImagePrefix,
@@ -302,19 +301,11 @@ async function updateRoundBrief(
   // (ifNoneMatch:"*" — 409/412 = a concurrent create won, treat as no-op)
   // BEFORE acquiring the cross-blob lease.
   if (!(await readBriefOrInternalError(id))) {
-    const seed = await buildInitialBrief(round, {
+    await createBriefFromRound(round, {
       briefingTime: edits["briefingTime"] as string | undefined,
       checkInByTime: edits["checkInByTime"] as string | undefined,
       landByTime: edits["landByTime"] as string | undefined,
     });
-    try {
-      await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, seed, undefined, {
-        ifNoneMatch: "*",
-      });
-    } catch (e: unknown) {
-      const sc = (e as { statusCode?: number }).statusCode;
-      if (sc !== 409 && sc !== 412) throw e;
-    }
   }
 
   const merged = await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
@@ -403,15 +394,7 @@ async function regenerateRoundBriefPdf(
 // first-upload that already created it 409/412s, swallowed as a no-op (R3).
 async function ensureBriefExists(id: string, round: Round): Promise<void> {
   if (await readBriefOrInternalError(id)) return;
-  const seed = await buildInitialBrief(round);
-  try {
-    await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, seed, undefined, {
-      ifNoneMatch: "*",
-    });
-  } catch (e: unknown) {
-    const sc = (e as { statusCode?: number }).statusCode;
-    if (sc !== 409 && sc !== 412) throw e;
-  }
+  await createBriefFromRound(round);
 }
 
 async function uploadBriefImage(
