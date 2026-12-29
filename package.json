@@ -45,7 +45,7 @@
     "re2": "1.26.1",
     "rollup-plugin-visualizer": "7.0.1",
     "typescript-eslint": "8.62.1",
-    "vitest": "4.1.9",
+    "vitest": "4.1.11",
     "zod": "4.4.3"
   },
   "overrides": {
