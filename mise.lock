@@ -2,6 +2,56 @@
 
 lockfile_version = 5
 
+[[tools."github:Azure/azure-functions-core-tools"]]
+version = "4.12.0"
+backend = "github:Azure/azure-functions-core-tools"
+specifiers = ["4.12.0"]
+
+[tools."github:Azure/azure-functions-core-tools".options]
+matching_regex = '^Azure\.Functions\.Cli\.(linux|osx|win)-.*\.zip$'
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.linux-arm64"]
+checksum = "sha256:cadf1e1c252ba7cc43a7266aef364da615911b63422dfa2173f81db6d81246ef"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.linux-arm64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/463429412"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.linux-arm64-musl"]
+checksum = "sha256:cadf1e1c252ba7cc43a7266aef364da615911b63422dfa2173f81db6d81246ef"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.linux-arm64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/463429412"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.linux-x64"]
+checksum = "sha256:6e7286080c898d1f15a62c6dd7fcc06b8b6aa4a0347c4634d207e7b5adb92acb"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.linux-x64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/432292995"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.linux-x64-musl"]
+checksum = "sha256:6e7286080c898d1f15a62c6dd7fcc06b8b6aa4a0347c4634d207e7b5adb92acb"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.linux-x64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/432292995"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.macos-arm64"]
+checksum = "sha256:85786c1ffc3a60073a5379f3a18986dbf9397830e0af8fbc59f73cdb7b20473e"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.osx-arm64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/432293801"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.macos-x64"]
+checksum = "sha256:abca2f642f0da3c64ea39152e4670d6398ee0673955c92b2600eea6c4574b4de"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.osx-x64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/432294482"
+
+[tools."github:Azure/azure-functions-core-tools"."platforms.windows-x64"]
+checksum = "sha256:1b5b195c1966e746b447d283bd61a113ff60e476e6382bf900d068355b0bb76e"
+checksum_source = "mise-versions"
+url = "https://github.com/Azure/azure-functions-core-tools/releases/download/4.12.0/Azure.Functions.Cli.win-x64.4.12.0.zip"
+url_api = "https://api.github.com/repos/Azure/azure-functions-core-tools/releases/assets/432295067"
+
 [[tools.node]]
 version = "24.24.0"
 backend = "core:node"
@@ -34,15 +84,6 @@ url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz"
 [tools.node."platforms.windows-x64"]
 checksum = "sha256:97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
 url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip"
-
-[[tools."npm:azure-functions-core-tools"]]
-version = "4.12.0"
-aube = { path = ".mise/locks/npm-azure-functions-core-tools/4.12.0~252ff5f3", digest = "sha256:fa8e4c27f510b06709082ad0be978bbaba088d3f061042903abd03192703367c" }
-backend = "npm:azure-functions-core-tools"
-specifiers = ["4.12.0"]
-
-[tools."npm:azure-functions-core-tools".options]
-allow_builds = '["azure-functions-core-tools"]'
 
 [[tools."npm:npm"]]
 version = "11.21.3"

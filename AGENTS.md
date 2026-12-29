@@ -116,14 +116,13 @@ own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips
 
 mise-managed tools ([`.mise.toml`](.mise.toml)) are updated by Renovate's `mise` manager,
 which also maintains the committed [`mise.lock`](mise.lock) — something Dependabot could
-not touch. `azure-functions-core-tools` uses the npm backend (not the default vfox
-plugin, which Renovate cannot read: `unsupported-datasource`) with `allow_builds` for
-its own postinstall, which downloads the platform binary (mise.lock pins the npm
-package and dependency graph, not the binary checksum). That postinstall depends on
-`extract-zip`, which silently truncates on some Node releases (24.16.0 and 26.13.1
-were both seen broken) — hence the Node 24.24.0 pin; re-verify `func --version`
-whenever the Node pin moves (CI's `setup-node-mise` action checks it matches the pin
-on every install). `[settings] lockfile = true` keeps the lock current on `mise install`, and
+not touch. `azure-functions-core-tools` uses the `github:` backend (`github:Azure/azure-functions-core-tools`, because the default vfox plugin has no datasource Renovate can read: `unsupported-datasource`; use the backend docs for `github:` tools in general). `matching_regex` keeps the per-platform
+`Azure.Functions.Cli.<platform>.<version>.zip` assets and lets mise autodetect the host's;
+mise verifies the GitHub-reported sha256 and artifact attestations, and mise.lock pins
+the URL and checksum per platform. The zips store no execute bits, so the Unix platform
+entries set `rename_exe = { "func" = "func" }` to have mise restore it (Windows needs no
+such step). CI's `setup-node-mise` action checks `func --version` matches the `.mise.toml`
+pin on every install. `[settings] lockfile = true` keeps the lock current on `mise install`, and
 `jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
 exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
 result. Tools with no mise registry entry are declared with an explicit backend, e.g.
