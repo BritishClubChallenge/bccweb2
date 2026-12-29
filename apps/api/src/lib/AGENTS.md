@@ -274,17 +274,20 @@ don't re-read the source.
   executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
   from the executor onto `roundRecord.ts`.
 - `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural gate: rows (a)
-  and (c) are zero-allowlist, rows (b) and (d) are exact membership sets that must never
-  grow. It asserts the non-test modules matching the round-path patterns (template,
-  quoted/backticked prefix, single/double-quoted or dynamic imports, concatenation, with
-  a self-test that a `rounds/{id}` route template does not match), the private round-loader declarations, the literal `prefix: "rounds/"`
-  listing and the `roundPaths.js` importers each equal a hard-coded set — round-path
-  literals `[]` (owners excluded), loaders `["lib/roundTransitions.ts"]`, literal
-  listings `[]` (`prefix: roundsPrefix()` is allowed and row (d) accounts for it), leaf
-  importers `["functions/puretrack.ts", "functions/roundsMutate.ts", "lib/blob.ts",
-  "lib/puretrackStatus.ts"]`. It must never grow. Its stated limit: it cannot catch a
-  fully obfuscated path or a new raw-container round access, which is why row (d) pins
-  the leaf's importers.
+  and (c) are zero-allowlist, rows (b), (d) and (e) are exact membership sets that must
+  never grow. It asserts the non-test modules matching the round-path patterns (template,
+  quoted/backticked prefix with or without a static file name, concatenation,
+  single/double-quoted or dynamic imports, with a self-test that a `rounds/{id}` route
+  template does not match), the private round-loader declarations, the literal
+  `prefix: "rounds/"` listing, the `roundPaths.js` importers and the `roundsPrefix()`
+  consumers each equal a hard-coded set — round-path literals `[]` (owners excluded),
+  loaders `["lib/roundTransitions.ts"]`, literal listings `[]` (`prefix: roundsPrefix()`
+  is allowed and row (d) accounts for it), leaf importers
+  `["functions/puretrack.ts", "functions/roundsMutate.ts", "lib/blob.ts",
+  "lib/puretrackStatus.ts"]`, prefix consumers `["functions/puretrack.ts"]`. It must
+  never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
+  raw-container round access, which is why rows (d) and (e) pin the leaf's importers
+  and its prefix consumer.
 
 ## roundTransitions.ts — the round write table and executor
 

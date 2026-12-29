@@ -5,8 +5,8 @@
  * and its path leaf (`lib/roundPaths.ts`) own round storage access. Rows (a)
  * and (c) are zero-allowlist properties (the owner pair is excluded): no
  * non-owner module builds a round path or lists with a literal round prefix.
- * Rows (b) and (d) are exact membership sets (one loader, the four leaf
- * importers) that must never grow, so a non-owner module that reaches round
+ * Rows (b), (d) and (e) are exact membership sets (one loader, the four leaf
+ * importers, the one prefix consumer) that must never grow, so a non-owner module that reaches round
  * storage directly fails the build. Set equality (not `toContain`) keeps the
  * gate exact and makes any intentional ownership change a deliberate edit here.
  *
@@ -66,15 +66,17 @@ function filesMatchingAny(patterns: RegExp[]): string[] {
 }
 
 /**
- * Row (a) patterns: the round path is built by a template literal, or written
- * as a complete quoted segment prefix (optionally concatenated with the id).
- * A route template like `route: "rounds/{id}"` is NOT a path and must not
- * match — the self-test below pins that.
+ * Row (a) patterns: the round path is built by a template literal, a complete
+ * quoted prefix (optionally concatenated with the id), or a quoted static
+ * segment that starts with `rounds/` and a concrete file name. A route
+ * template like `route: "rounds/{id}"` is NOT a path and must not match — the
+ * self-test below pins both directions.
  */
 const ROUND_PATH_PATTERNS: RegExp[] = [
   /`rounds\/\$\{/,
   /["'`]rounds\/["'`]/,
   /["'`]rounds\/["'`]\s*\+/,
+  /["'`]rounds\/[A-Za-z0-9._-]+/,
 ];
 
 describe("round store migration gate (issue #283, zero-allowlist in #284)", () => {
@@ -89,6 +91,15 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     for (const pattern of ROUND_PATH_PATTERNS) {
       expect(pattern.test(routeSource)).toBe(false);
     }
+  });
+
+  it.each([
+    'const p = "rounds/round-1.json";',
+    'const p = "rounds/round-" + id + ".json";',
+    'const p = `rounds/round-${id}.json`;',
+    'const p = "rounds/" + id + ".json";',
+  ])("(a) self-test: %j does match row (a)", (source) => {
+    expect(ROUND_PATH_PATTERNS.some((pattern) => pattern.test(source))).toBe(true);
   });
 
   it("(b) private round-loader owners match the settled allowlist", () => {
@@ -113,12 +124,22 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     // A literal-only check could be bypassed by importing `roundPath(id)` from
     // the leaf instead of building the template; pin every importer (the record
     // itself is an OWNER and excluded). Set equality: the set must never grow.
-    // Single-quoted and dynamic imports ("./roundPaths.js") are covered too.
-    expect(filesMatching(/["'][^"']*roundPaths\.js["']/)).toEqual([
+    // Single-quoted, backticked and dynamic imports (`./roundPaths.js`) count too.
+    expect(filesMatching(/["'`][^"'`]*roundPaths\.js["'`]/)).toEqual([
       "functions/puretrack.ts",
       "functions/roundsMutate.ts",
       "lib/blob.ts",
       "lib/puretrackStatus.ts",
+    ]);
+  });
+
+  it("(e) roundsPrefix() consumers match the settled allowlist", () => {
+    // Row (d) pins the importers, not the symbols: the existing `puretrack.ts`
+    // exception could otherwise concatenate the prefix into an unvalidated
+    // round path (e.g. `roundsPrefix() + id + ".json"`) without tripping any
+    // row. Only the listing may consume the prefix.
+    expect(filesMatching(/roundsPrefix\b/)).toEqual([
+      "functions/puretrack.ts",
     ]);
   });
 });
