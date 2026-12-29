@@ -19,7 +19,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import type { ContainerClient } from "@azure/storage-blob";
 import type { AdminUserView, Config, Pilot, PilotEmailIndex, PilotSummary, Round, User } from "@bccweb/types";
-import { AuthCredentialSchema, ConfigPatchSchema, ConfigSchema, PilotSchema, PilotSummarySchema, RoundSchema, UserSchema, UuidIdSchema } from "@bccweb/schemas";
+import { AuthCredentialSchema, ConfigPatchSchema, ConfigSchema, PilotSchema, PilotSummarySchema, UserSchema, UuidIdSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import {
   ensureJsonIndexBlob,
@@ -39,9 +39,10 @@ import {
 } from "../lib/auth.js";
 import { createVerificationToken, sendVerificationEmail } from "../lib/authHelpers.js";
 import { assertNotLastAdmin, withAccountMutationLock } from "../lib/accountMutation.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
+import { readRound } from "../lib/roundRecord.js";
 import { getBlobServiceClient } from "../lib/storageClients.js";
 
 // ─── Auth helper ──────────────────────────────────────────────────────────────
@@ -157,15 +158,9 @@ async function recomputeRound(
 
   let round: Round;
   try {
-    round = await readJson(
-      getPrivateBlobClient(`rounds/${id}.json`),
-      RoundSchema,
-      `rounds/${id}.json`,
-    );
+    round = await readRound(id);
   } catch (err: unknown) {
-    if (statusCodeOf(err) === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
 

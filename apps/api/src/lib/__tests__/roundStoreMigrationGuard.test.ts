@@ -55,26 +55,19 @@ describe("round store migration guard (issue #283)", () => {
     // Shrinks to the justified entries (`roundsMutate.ts` create-write) by
     // batch E.
     expect(filesMatching(/`rounds\/\$\{/)).toEqual([
-      "functions/admin.ts",
       "functions/brief.ts",
-      "functions/briefPdf.ts",
       "functions/flights.ts",
       "functions/igc.ts",
       "functions/igcValidationWorker.ts",
       "functions/manualFlight.ts",
-      "functions/puretrack.ts",
       "functions/rescoreRound.ts",
       "functions/roundRegistration.ts",
       "functions/roundUnregistration.ts",
-      "functions/rounds.ts",
       "functions/roundsMutate.ts",
-      "functions/seasonClubs.ts",
       "functions/teams.ts",
       "functions/teamsCaptain.ts",
       "lib/blob.ts",
-      "lib/briefPdf.ts",
       "lib/puretrackStatus.ts",
-      "lib/recompute.ts",
       "lib/signTofly/reflect.ts",
     ]);
   });

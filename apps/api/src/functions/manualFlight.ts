@@ -35,11 +35,12 @@ import {
   readBlob,
   withPrivateLeaseRenewing,
 } from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
+import { writePrivateJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { findSlot } from "../lib/flightHelpers.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
+import { readRound } from "../lib/roundRecord.js";
 
 const MAX_DISTANCE_KM = 10000;
 
@@ -65,15 +66,7 @@ async function recordManualFlight(
   }
 
   const path = `rounds/${roundId}.json`;
-  let round: Round;
-  try {
-    round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw err;
-  }
+  const round = await readRound(roundId);
 
   const slot = findSlot(round, teamId, place);
   if (!slot) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");

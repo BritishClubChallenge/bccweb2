@@ -7,13 +7,12 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { createHash } from "crypto";
-import type { Club, ClubTeam, ClubTeamSummary, Config, Round, SeasonClub } from "@bccweb/types";
+import type { Club, ClubTeam, ClubTeamSummary, Config, SeasonClub } from "@bccweb/types";
 import {
   ClubSchema,
   ClubTeamSchema,
   ClubTeamSummarySchema,
   ConfigSchema,
-  RoundSchema,
   RoundSummarySchema,
   SeasonClubSchema,
 } from "@bccweb/schemas";
@@ -31,6 +30,7 @@ import {
   unauthorizedResponse,
 } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
+import { readRoundOrNull } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { getBlobServiceClient } from "../lib/storageClients.js";
 
@@ -342,15 +342,8 @@ async function hasRoundAssignments(year: number, clubId: string): Promise<boolea
     throw err;
   }
   for (const summary of rounds.filter((round) => round.seasonYear === year)) {
-    try {
-      const round: Round = await readJson(
-        getPrivateBlobClient(`rounds/${summary.id}.json`),
-        RoundSchema,
-        `rounds/${summary.id}.json`,
-      );
-      if (round.teams.some((team) => team.club.id === clubId)) return true;
-    } catch {
-    }
+    const round = await readRoundOrNull(summary.id);
+    if (round !== null && round.teams.some((team) => team.club.id === clubId)) return true;
   }
   return false;
 }

@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import type { Round } from "@bccweb/types";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { invokeQueue } from "../../__tests__/helpers/api.js";
 import * as blobJson from "../blobJson.js";
 import { HttpError } from "../http.js";
 import type { RoundMutation, RoundMutationOptions } from "../roundRecord.js";
@@ -31,6 +32,7 @@ import {
   roundFixture,
   seedRound,
 } from "./puretrackStatus.fixtures.js";
+import "../../functions/briefPdf.js";
 
 const NOT_FOUND = { status: 404, code: "NOT_FOUND", detail: "Round not found" };
 
@@ -97,9 +99,18 @@ describe("round record: unified missing-round handling (issue #283)", () => {
     expect(err).toMatchObject(NOT_FOUND);
   });
 
-  // The named migrated-seam assertion (`briefPdf.handleBriefPdfJob` with a
-  // deleted round rejects 404 NOT_FOUND) lands in batch B, where briefPdf moves
-  // onto readRound.
+  test("handleBriefPdfJob on a missing round rejects with 404 NOT_FOUND", async () => {
+    const job = {
+      roundId: randomUUID(),
+      briefVersion: 1,
+      pdfAttemptId: randomUUID(),
+    };
+
+    const err = await invokeQueue("briefPdf", job, { dequeueCount: 1 }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(HttpError);
+    expect(err).toMatchObject(NOT_FOUND);
+  });
 
   test("mutateRoundRenewingRaw takes the raw read: no readJson, one write of the in-place mutation", async () => {
     const round = roundFixture();

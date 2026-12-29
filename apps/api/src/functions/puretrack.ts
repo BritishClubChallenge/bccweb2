@@ -22,14 +22,13 @@ import { randomUUID } from "node:crypto";
 import type { Round, PureTrackGroup } from "@bccweb/types";
 import { RoundSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
-import { getPrivateBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
 import {
   getCallerIdentity,
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import {
   authenticate,
@@ -44,6 +43,7 @@ import {
   releasePureTrackGuard,
 } from "../lib/puretrackGuard.js";
 import { isCoord } from "../lib/roundAuth.js";
+import { readRound } from "../lib/roundRecord.js";
 import { mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
 import { enqueuePureTrackGroupJob } from "../lib/queue.js";
@@ -203,12 +203,9 @@ async function createPureTrackGroupsHandler(
 
   let round: Round;
   try {
-    const roundPath = `rounds/${id}.json`;
-    round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
+    round = await readRound(id);
   } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
 
@@ -272,12 +269,9 @@ async function listPureTrackGroupsHandler(
     // RoundsCoord: verify they belong to the round's organising club
     let round: Round;
     try {
-      const roundPath = `rounds/${roundId}.json`;
-      round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
+      round = await readRound(roundId);
     } catch (err: unknown) {
-      if ((err as { statusCode?: number }).statusCode === 404) {
-        throw new HttpError(404, "NOT_FOUND", "Round not found");
-      }
+      if (isNotFound(err)) throw err;
       throw new HttpError(500, "INTERNAL");
     }
 
