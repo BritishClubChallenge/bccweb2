@@ -127,9 +127,14 @@
       groupName: "node",
     },
     // Same for npm: `.mise.toml` and engines.npm both pin it, so bumping one alone
-    // leaves engine-strict failing on the next install.
+    // leaves engine-strict failing on the next install. Match BOTH depNames: the
+    // npm manager reports engines.npm as `npm`, but the mise manager keeps the
+    // backend prefix in depName (`npm:npm`) even though its packageName is `npm`.
+    // Matching only `npm` left the mise pin in its own branch (`renovate/npm-npm-*`)
+    // and produced #345, which bumped engines.npm to 11.21.3 while mise still
+    // installed 11.13.0 — a red EBADENGINE on every install step.
     {
-      matchDepNames: ["npm"],
+      matchDepNames: ["npm", "npm:npm"],
       groupName: "npm",
     },
     // vitest, @vitest/coverage-v8 and @vitest/ui are version-locked to one another

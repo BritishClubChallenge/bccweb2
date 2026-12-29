@@ -103,7 +103,10 @@ ignored (as `config:recommended` does by default) would turn every provider bump
 the rule's comment). The mise `node` pin, `engines.node` and `@types/node` are grouped as
 `node`, and the mise `npm` pin with `engines.npm` as `npm`, so a runtime and its
 declarations cannot be merged out of step (`group:nodeJs` only labels those "Node.js"; it
-sets no group name). Security fixes come from OSV and are raised immediately, outside the
+sets no group name). The npm rule matches both depNames — `npm` (the npm manager's name
+for `engines.npm`) and `npm:npm` (the mise manager keeps the backend prefix in depName
+though its packageName is `npm`) — otherwise the two pin the same tool in separate PRs
+and `engine-strict` fails the install (#345). Security fixes come from OSV and are raised immediately, outside the
 schedule window.
 
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
