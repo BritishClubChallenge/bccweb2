@@ -13,21 +13,31 @@ node = "24.24.0"
 # leave them disagreeing under engine-strict.
 "npm:npm" = "11.21.3"
 terraform = "1.17.3"
-# Declared with the npm backend instead of the default vfox plugin
-# (`jdx/vfox-azure-functions-core-tools`), which Renovate's mise manager cannot
-# resolve (`unsupported-datasource`). The npm package's postinstall downloads the
-# platform binary from Azure's CDN into its own bin/ — allow_builds approves only
-# that package's lifecycle script (mise skips dependency scripts by default), so the
-# `func` shim works. Its extract-zip 2.0.1 dependency silently stops after the first
-# entry on some Node releases (24.16.0 and 26.13.1 were both seen broken), leaving
-# `func` missing — re-verify `func --version` whenever the Node pin moves. mise.lock
-# pins the npm package and its dependency graph, not the CDN-downloaded binary.
-"npm:azure-functions-core-tools" = { version = "4.12.0", allow_builds = ["azure-functions-core-tools"] }
 # No mise registry entry, so the npm backend is declared explicitly. This puts an
 # executable on PATH (a mise shim) instead of relying on node_modules/.bin, and
 # Renovate's mise manager keeps it current. `mise lock` writes its dependency
 # sidecar under .mise/locks/ (pinned by digest in mise.lock) — commit that too.
 "npm:typescript-language-server" = "5.3.0"
+# Declared with the github backend (not the default vfox plugin
+# `jdx/vfox-azure-functions-core-tools`, which Renovate's mise manager cannot resolve,
+# nor the npm backend, whose postinstall had to download and unzip the same 600 MB
+# platform zip via extract-zip — broken on some Node releases). The release assets are
+# named `Azure.Functions.Cli.<platform>.<version>.zip`; matching_regex keeps the full
+# per-platform zips and drops the `.min.` Windows variants, `.sha2` files and MSIs,
+# leaving autodetection to pick this host's asset. mise verifies the GitHub-reported
+# sha256 digest and artifact attestations, and mise.lock pins the URL and checksum per
+# platform. Those zips store no execute bits, hence `rename_exe` on the same name for
+# the Unix platforms (mise restores the executable bit it drops extracting a zip);
+# Windows does not need it.
+[tools."github:Azure/azure-functions-core-tools"]
+version = "4.12.0"
+matching_regex = '^Azure\.Functions\.Cli\.(linux|osx|win)-.*\.zip$'
+
+[tools."github:Azure/azure-functions-core-tools".platforms]
+linux-x64 = { rename_exe = { "func" = "func" } }
+linux-arm64 = { rename_exe = { "func" = "func" } }
+macos-x64 = { rename_exe = { "func" = "func" } }
+macos-arm64 = { rename_exe = { "func" = "func" } }
 
 [settings]
 experimental = true
