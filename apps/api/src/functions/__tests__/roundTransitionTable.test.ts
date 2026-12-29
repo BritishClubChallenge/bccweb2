@@ -7,6 +7,12 @@
  * This file encodes what the handlers do TODAY so the round-transition refactor
  * cannot change it. Every cell is derived from ONE `as const` table, so a spec
  * change shows up as a table diff rather than as a hand-edited assertion.
+ *
+ * Scope: the shared 8-action × 6-status status GATE lives once in
+ * `roundWorkflowContract.test.ts` (#278), so this file does not re-assert the
+ * rejected-status 409s. It owns what is unique to the four pure transitions:
+ * the 200 body contract (reopenBrief's `invalidatedSignatureCount`), the public
+ * index republish, and auth/addressing.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "crypto";
@@ -62,11 +68,6 @@ const TRANSITION_SPECS = [
   },
 ] as const;
 
-/** The exact 409 detail built by `transition()` — roundsMutate.ts:474. */
-function conflictDetail(allowedFrom: readonly RoundStatus[], actual: RoundStatus): string {
-  return `Expected status ${allowedFrom.join(" or ")}, got ${actual}`;
-}
-
 // Every handler × every round status. Legality is decided by THIS file's
 // `allowedFrom`, never by re-reading the handler, so a widened or narrowed gate
 // in the source fails a cell here.
@@ -80,10 +81,6 @@ const MATRIX = TRANSITION_SPECS.flatMap((spec) =>
 
 const LEGAL_CELLS = MATRIX.filter((cell) => cell.legal).map(
   (cell) => [`${cell.spec.handler} from ${cell.from} → ${cell.spec.to}`, cell.spec, cell.from] as const,
-);
-
-const ILLEGAL_CELLS = MATRIX.filter((cell) => !cell.legal).map(
-  (cell) => [`${cell.spec.handler} from ${cell.from}`, cell.spec, cell.from] as const,
 );
 
 const AUTH_CELLS = TRANSITION_SPECS.map((spec) => [spec.handler, spec] as const);
@@ -150,7 +147,6 @@ describe("round transitions — the legal matrix (issue 274)", () => {
     expect(MATRIX).toHaveLength(TRANSITION_SPECS.length * ROUND_STATUSES.length);
     expect(MATRIX).toHaveLength(24);
     expect(LEGAL_CELLS).toHaveLength(5);
-    expect(ILLEGAL_CELLS).toHaveLength(19);
   });
 
   it.each(LEGAL_CELLS)(
@@ -174,25 +170,6 @@ describe("round transitions — the legal matrix (issue 274)", () => {
       expect((await readRound(round.id)).status).toBe(spec.to);
       // updateRoundsIndex effect (recompute.ts:51) — the public blob must follow.
       expect(await publicStatus(round.id)).toBe(spec.to);
-    },
-  );
-});
-
-describe("round transitions — every other source status is rejected (issue 274)", () => {
-  beforeEach(() => resetAllBuckets());
-
-  it.each(ILLEGAL_CELLS)(
-    "%s: 409 CONFLICT naming the allowed statuses, round untouched",
-    async (_title, spec, from) => {
-      const { round } = await seedRoundAt(from);
-      const { user } = await makeUser({ roles: ["Admin"] });
-
-      const res = await post(user, spec.handler, { id: round.id });
-
-      expect(res.status).toBe(409);
-      expect(errorBody(res).code).toBe("CONFLICT");
-      expect(errorBody(res).detail).toBe(conflictDetail(spec.allowedFrom, from));
-      expect((await readRound(round.id)).status).toBe(from);
     },
   );
 });
