@@ -5,10 +5,10 @@
  *
  * - beforeAll: create both containers ("data", "data-private") in Azurite
  *
- * Stale `test-*` container sweeping happens once per run in
- * `azuriteGlobalSetup.ts` (configured as Vitest `globalSetup`), not per file.
+ * `scripts/with-azurite.mjs` starts a private, fresh emulator per run on
+ * dedicated ports, so there is no stale `test-*` state to sweep.
  *
- * Requires Azurite running locally (make azurite).
+ * Requires Azurite running locally (`make test` provides one).
  * Uses BLOB_CONNECTION_STRING defaulting to the Azurite dev connection string.
  *
  * Per-file container isolation: each test file gets its own
@@ -28,7 +28,6 @@ import { resetBlobSingletons } from "../../lib/blob.js";
 // explicit allowlist (by basename) so a new file is provisioned by default.
 const SKIP_AZURITE = new Set([
   "storageClients.test.ts",
-  "azuriteGlobalSetup.test.ts",
   "blob.singleton.test.ts",
   "blob.ensureIndex.test.ts",
   "blob.leaseRenewing.test.ts",

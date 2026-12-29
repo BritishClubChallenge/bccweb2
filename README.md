@@ -46,8 +46,9 @@ Provides Node 24.16.0, Terraform, and `azure-functions-core-tools` 4.12.0.
 You also need: npm ≥ 10. No Docker required — Azurite (the Azure Storage
 emulator) runs natively from the pinned `azurite` devDependency, in-memory
 (`--inMemoryPersistence`), so its state resets whenever it restarts. The test
-commands manage Azurite for you (`scripts/with-azurite.mjs`); you only start it
-explicitly for the split dev workflow below.
+commands manage Azurite for you (`scripts/with-azurite.mjs`) on dedicated ports, so
+they can run alongside a dev emulator; you only start it explicitly for the split
+dev workflow below.
 
 ## Quick Start
 
@@ -82,7 +83,7 @@ make dev-web                   # Vite dev server on :5173 (proxies /api, /blob)
 |---|---|
 | `make build` | Full build in dependency order |
 | `make typecheck` | `tsc --noEmit` across all workspaces |
-| `make test` | Run Vitest. API tests get a fresh in-memory Azurite automatically (reused if one is already running). |
+| `make test` | Run Vitest. API tests get their own fresh in-memory Azurite on dedicated ports. |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run e2e` | Playwright E2E (see [tests/e2e/README.md](tests/e2e/README.md)) |
 | `npm run lint` | ESLint across all workspaces + `tests/e2e`/`scripts`, then the SPDX license-header check |

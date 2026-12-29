@@ -19,15 +19,13 @@ import { fileURLToPath } from "node:url";
 
 import { BlobServiceClient } from "@azure/storage-blob";
 
+import { localBlobConnectionString } from "../../lib/azuriteConnection.mjs";
 import {
   parseArgs,
   reconcileOrphanIgcs,
 } from "../reconcile-orphan-igcs.mjs";
 
-const AZURITE_DEV_CS =
-  "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
-  "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-  "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
+const AZURITE_DEV_CS = localBlobConnectionString;
 
 const SCRIPT = fileURLToPath(new URL("../reconcile-orphan-igcs.mjs", import.meta.url));
 const WORKTREE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));

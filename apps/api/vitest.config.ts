@@ -39,7 +39,6 @@ export default defineConfig({
       "src/__tests__/helpers/setup.ts",
       "src/__tests__/helpers/azurite.ts",
     ],
-    globalSetup: ["src/__tests__/helpers/azuriteGlobalSetup.ts"],
     testTimeout: runIntegration
       ? 60_000
       : runHeavy

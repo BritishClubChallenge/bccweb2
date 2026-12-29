@@ -147,13 +147,15 @@ Watch: `npm run test:watch` (both manage Azurite).
 No Docker: Azurite runs natively from the pinned `azurite` devDependency, in-memory,
 and the test tooling owns its lifecycle. Test entrypoints (`make test`,
 `make test-heavy`, `make test-integration`, `npm run fixtures:test` / `admin:test`)
-go through `scripts/with-azurite.mjs`: if an Azurite is already reachable on `:10000`
-they reuse it, otherwise they start a fresh in-memory one and stop it on exit. This
-keeps each test invocation from inheriting a long-lived emulator's accumulated state
-(Azurite's on-disk extents are append-only and never reclaimed — tens of MB per run —
-and in-memory is ~2× faster per blob op). `make azurite` / `make dev`
-(`scripts/dev-stack.mjs`) remain for the 3-terminal workflow. Local emulator state is
-ephemeral: re-run `make seed` (and `make seed-rounds`) after each restart.
+go through `scripts/with-azurite.mjs`, which probes for a free port triple, starts a
+private in-memory emulator on those ports (never `:10000/:10001/:10002`), exports the
+matching connection strings to the command, and stops the emulator on exit. A
+long-lived `make dev` / `make azurite` emulator is therefore left untouched and can
+run alongside tests, and each run starts from a clean store — Azurite's extents are
+append-only and never reclaimed (tens of MB per run) and in-memory is ~2× faster per
+blob op. `make azurite` / `make dev` (`scripts/dev-stack.mjs`) remain for the
+3-terminal workflow; their state is ephemeral — re-run `make seed` (and
+`make seed-rounds`) after a restart.
 
 **Load testing**: canonical fixtures are 500 pilots / 25 clubs / 50 teams / 10
 pilots per team, with 25 coordinators and 50 captains. `make loadtest` is one Node
