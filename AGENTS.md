@@ -82,7 +82,9 @@ own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips
 
 mise-managed tools ([`.mise.toml`](.mise.toml)) are updated by Renovate's `mise` manager,
 which also maintains the committed [`mise.lock`](mise.lock) — something Dependabot could
-not touch. `[settings] lockfile = true` keeps the lock current on `mise install`, and
+not touch. `azure-functions-core-tools` is the exception: mise resolves it to a vfox
+plugin path, which Renovate cannot read (it skips it as `unsupported-datasource`), so
+bump that pin by hand and re-run `mise lock`. `[settings] lockfile = true` keeps the lock current on `mise install`, and
 `jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
 exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
 result. Tools with no mise registry entry are declared with an explicit backend, e.g.

@@ -6,6 +6,10 @@
 [tools]
 node = "24.16.0"
 terraform = "1.17.3"
+# Renovate cannot resolve this one: mise maps it to the vfox plugin
+# `jdx/vfox-azure-functions-core-tools`, and Renovate's mise manager does not support
+# vfox/asdf plugin paths (it skips it as `unsupported-datasource`). Bump this pin by
+# hand, then run `mise lock`.
 azure-functions-core-tools = "4.12.0"
 # No mise registry entry, so the npm backend is declared explicitly. This puts an
 # executable on PATH (a mise shim) instead of relying on node_modules/.bin, and
