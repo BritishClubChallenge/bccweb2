@@ -44,10 +44,17 @@ export default defineConfig({
       : runHeavy
         ? 120_000
         : 15_000,
-    // Run tests within a file sequentially for reliable blob state
+    // Run tests within a file sequentially for reliable blob state. groupOrder
+    // 1 keeps this project's custom maxWorkers distinct from the other projects
+    // in the root workspace (Vitest requires unique groupOrder per worker count).
     sequence: {
       concurrent: false,
+      groupOrder: 1,
     },
-    fileParallelism: false,
+    // Each test file provisions its own random container namespace
+    // (helpers/azurite.ts), so files can run in parallel. Cap the pool so the
+    // single-threaded Azurite emulator is not thrashed.
+    fileParallelism: true,
+    maxWorkers: "50%",
   },
 });

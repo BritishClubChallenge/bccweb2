@@ -10,10 +10,105 @@ import {
   renewPureTrackGuard,
 } from "../puretrackGuard.js";
 
+/**
+ * Deterministic in-process stand-in for the single guard blob.
+ *
+ * Models exactly the conditional-write semantics the guard relies on:
+ * `ifNoneMatch: "*"` fails when the blob exists; `ifMatch` fails when the ETag
+ * has moved on. The check-and-write is synchronous, so two contenders that both
+ * read the same stale ETag cannot both win.
+ */
+const blobDouble = vi.hoisted(() => {
+  interface Stored {
+    body: string;
+    etag: string;
+    lastModified: Date;
+  }
+
+  let stored: Stored | null = null;
+  let etagCounter = 0;
+
+  function conflict(): Error {
+    return Object.assign(new Error("blob condition failed"), { statusCode: 412 });
+  }
+
+  const client = {
+    upload(
+      body: string,
+      _length: number,
+      options?: { conditions?: { ifNoneMatch?: string; ifMatch?: string } },
+    ) {
+      const conditions = options?.conditions;
+      if (conditions?.ifNoneMatch === "*" && stored !== null) throw conflict();
+      if (
+        conditions?.ifMatch !== undefined &&
+        (stored === null || stored.etag !== conditions.ifMatch)
+      ) {
+        throw conflict();
+      }
+      stored = {
+        body: String(body),
+        etag: `"etag-${++etagCounter}"`,
+        lastModified: new Date(),
+      };
+      return Promise.resolve({ etag: stored.etag });
+    },
+    getProperties() {
+      if (stored === null) {
+        throw Object.assign(new Error("blob not found"), { statusCode: 404 });
+      }
+      return Promise.resolve({
+        etag: stored.etag,
+        lastModified: stored.lastModified,
+      });
+    },
+  };
+
+  return {
+    enabled: false,
+    client,
+    reset() {
+      stored = null;
+      etagCounter = 0;
+    },
+    /** Seed an existing guard that is already stale, and return its ETag. */
+    seedStale(): string {
+      stored = {
+        body: JSON.stringify({
+          ownerToken: "seed-owner",
+          attemptId: "seed-attempt",
+          acquiredAt: new Date(0).toISOString(),
+        }),
+        etag: `"etag-${++etagCounter}"`,
+        lastModified: new Date(Date.now() - 2 * 12 * 60 * 1000),
+      };
+      return stored.etag;
+    },
+    currentEtag(): string | null {
+      return stored?.etag ?? null;
+    },
+  };
+});
+
+vi.mock("../blob.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../blob.js")>();
+  return {
+    ...actual,
+    getPrivateBlockBlobClient: (path: string) =>
+      blobDouble.enabled
+        ? (blobDouble.client as unknown as ReturnType<
+            typeof actual.getPrivateBlockBlobClient
+          >)
+        : actual.getPrivateBlockBlobClient(path),
+  };
+});
+
 const GUARD_PATH = "puretrack-jobs/active/global.json";
 const STALE_MS = 12 * 60 * 1000;
 
 beforeEach(async () => {
+  blobDouble.enabled = false;
+  blobDouble.reset();
   await getPrivateContainer().getBlobClient(GUARD_PATH).deleteIfExists();
 });
 
@@ -41,19 +136,22 @@ describe("PureTrack global mutation guard", () => {
   });
 
   test("allows only one ETag-conditioned winner in a stale takeover race", async () => {
-    await acquirePureTrackMutationGuard("global", "attempt-A");
-    const properties = await getPrivateContainer().getBlobClient(GUARD_PATH).getProperties();
-    const modifiedAt = properties.lastModified?.getTime();
-    if (modifiedAt === undefined) throw new Error("Azurite omitted guard lastModified");
-    vi.useFakeTimers();
-    vi.setSystemTime(modifiedAt + STALE_MS);
+    // The race is a property of the guard's CAS orchestration, not of Azurite's
+    // request scheduling. The double makes both contenders observe the SAME
+    // stale ETag and enforces If-Match synchronously, so exactly one wins
+    // regardless of how the emulator interleaves concurrent conditional writes.
+    blobDouble.enabled = true;
+    const staleEtag = blobDouble.seedStale();
 
     const contenders = await Promise.all([
       acquirePureTrackMutationGuard("global", "attempt-B"),
       acquirePureTrackMutationGuard("global", "attempt-C"),
     ]);
 
-    expect(contenders.filter((handle) => handle !== null)).toHaveLength(1);
+    const winners = contenders.filter((handle) => handle !== null);
+    expect(winners).toHaveLength(1);
+    expect(winners[0]?.etag).toBe(blobDouble.currentEtag());
+    expect(blobDouble.currentEtag()).not.toBe(staleEtag);
   });
 
   test("blocks a former owner before its next outbound call", async () => {
