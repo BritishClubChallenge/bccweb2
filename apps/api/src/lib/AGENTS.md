@@ -56,7 +56,9 @@ don't re-read the source.
   brief blob must already exist — create-or-skip it (`writePrivateBlob(..., {ifNoneMatch:"*"})`)
   first. Route every brief edit / brief-complete / signature cross-blob RMW through this.
   The round-write executor (`roundTransitions.ts`) reaches these primitives only through
-  `roundRecord.ts`, never directly.
+  `roundRecord.ts`, never directly; the brief-only joint-lease writers in `functions/brief.ts`
+  and `lib/puretrackStatus.ts` still call them directly, and `withRoundAndBriefLease` builds
+  its paths from the `roundPaths.ts` leaf (`roundPath`/`briefPath`).
 - `resetBlobSingletons()` / `resetQueueSingletons()` — **test-only**; clear their local
   caches and the shared `storageClients.ts` caches so environment is re-read.
 - Gotcha: release failure is telemetry-only; the fn's result/error wins.
@@ -73,6 +75,14 @@ don't re-read the source.
 ## http.ts
 
 - `HttpError(status,code,detail?,headers?,extensions?)`, `BlobShapeError(path,schemaName,issues)`.
+- `httpStatus(err)` / `isNotFound(err)` — the one seam between `HttpError.status` and a raw
+  storage `RestError.statusCode`: `httpStatus` resolves whichever numeric status a thrown
+  value carries (or `undefined`). Call sites adopt `isNotFound(err)` rather than duck-typing
+  `.statusCode`, because a missing round thrown by the round record is an `HttpError`
+  (`.status`); `HttpError` deliberately has no `.statusCode` alias. The record's own
+  `translateMissingRound` keeps its raw `.statusCode` duck-type: it translates the ROUND
+  blob's storage 404 only, and a 404-status `HttpError` thrown from a step must pass
+  through unchanged.
 - `withErrorHandler(handler)` — `HttpError`→`{error,code,requestId,detail?,\...extensions}`,
   `BlobShapeError`→`500 DATA_SHAPE_INVALID`, else generic 500. Any returned `status>=400` is normalized too.
 - `extensions` keys are spread into the thrown-error body only after the reserved keys
@@ -158,16 +168,29 @@ don't re-read the source.
 
 ## roundRecord.ts — the round record store
 
-- Purpose: the expand step of #282. The record is the single owner of the round and brief
-  blob paths (`rounds/{id}.json`, `round-briefs/{id}.json`), of which blob lease primitive
-  each operation takes, of the lock brief rollback and its telemetry, and of per-operation
-  missing-round semantics. The round-write executor (`roundTransitions.ts`) is its first
-  and only consumer. Every other caller keeps using the old primitives (`withPrivateLease`,
-  `withRoundAndBriefLease`, `readJson`, ...) directly until #283 migrates them.
-- The six operations:
-  - `readRound(id): Promise<Round>`
-  - `mutateRound(id, step: (round) => Promise<T>): Promise<RoundMutation<T>>`
-  - `mutateRoundRenewing(id, step: (round) => Promise<T>): Promise<RoundMutation<T>>`
+- Purpose: the single owner of round storage access in the API — which blob lease primitive
+  each operation takes, the lock brief rollback and its telemetry, and per-operation
+  missing-round semantics. #283 migrated every remaining round **path literal** and every
+  read/lease **call site outside `lib/puretrackStatus.ts`** onto it (HTTP handlers, queue
+  workers, brief endpoints, the reflect helper). The residuals recorded for #284 are: the
+  round CREATE write in `functions/roundsMutate.ts` (#288 owns create-before-lease),
+  `functions/puretrack.ts`'s `listBlobsFlat({ prefix: "rounds/" })` listing, and
+  `lib/puretrackStatus.ts`, whose `setPureTrackStatus`/`commitPureTrackReady`/
+  `mutatePureTrackEchoes` still lease and read/write the round themselves (their paths now
+  come from the `roundPaths.ts` leaf).
+- `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json` and `briefPath(id)`
+  → `round-briefs/{id}.json`, importing nothing. The record, `blob.ts` (its
+  `withRoundAndBriefLease`) and `puretrackStatus.ts` import it, so those two modules share
+  the builders without a `blob ↔ roundRecord` cycle. **Never import `roundRecord.js` from
+  `blob.ts` or `puretrackStatus.ts`** — the record imports both.
+- The operations:
+  - `readRound(id): Promise<Round>` — unleased read; a missing round is the 404 answer.
+  - `readRoundOrNull(id): Promise<Round | null>` — the same read for absence-tolerant
+    callers: a missing round is `null`, any other error is rethrown unchanged.
+  - `mutateRound(id, step, opts?): Promise<RoundMutation<T>>`
+  - `mutateRoundRenewing(id, step, opts?): Promise<RoundMutation<T>>`
+  - `mutateRoundRenewingRaw(id, step, opts?): Promise<RoundMutation<T>>`
+  - `mutateRoundRetry(id, step, opts?): Promise<RoundMutation<T>>`
   - `mutateRoundWithBrief(id, steps: RoundAndBriefSteps<T>): Promise<RoundMutation<T>>`
   - `mutateRoundWithBriefOrRestore(id, operation: string, steps: RoundAndBriefSteps<T>): Promise<RoundMutation<T>>`
   - `mutateRoundWithPureTrackEchoes(id, step: ({ round, brief }) => Promise<T>): Promise<RoundMutation<T>>`
@@ -175,16 +198,32 @@ don't re-read the source.
   | op | lease primitive | missing round | non-404 error |
   | --- | --- | --- | --- |
   | `readRound` | none | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
+  | `readRoundOrNull` | none | `null` | propagated unchanged |
   | `mutateRound` | plain private lease (`withPrivateLease`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundRenewing` | renewing private lease (`withPrivateLeaseRenewing`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
+  | `mutateRoundRenewingRaw` | renewing private lease, RAW blob read | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
+  | `mutateRoundRetry` | retrying private lease (`withPrivateLeaseRetry`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundWithBrief` | round+brief lease (`withRoundAndBriefLease`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundWithBriefOrRestore` | round+brief lease + brief restore | propagated unchanged (lock maps it) | propagated unchanged |
   | `mutateRoundWithPureTrackEchoes` | via `mutatePureTrackEchoes` | propagated unchanged | propagated unchanged |
 
-  The 404 mapping is duck-typed on the thrown object's own status code (a storage 404 from
-  lease acquisition or the read, or a 404-status error thrown from the step). The two
-  non-translating operations exist for byte-compatibility with lock's persist-failure answer
-  and unlock's generic-catch answer; #283/#286 must preserve that.
+  The 404 mapping is duck-typed on the thrown object's own `.statusCode` (a storage 404
+  from lease acquisition or the read, or a 404-status storage error thrown from the step);
+  **not** the shared `isNotFound` predicate — a `HttpError(404)` thrown by a step is a
+  different blob's answer and must pass through untouched. Callers that need absence
+  without a throw use `readRoundOrNull`. `mutateRoundRenewingRaw` reads the blob raw (no
+  `readJson`, so no schema healing and no schema mode gate) for sites that keep their own
+  `RoundSchema.parse` inside the step. The two non-translating operations exist for
+  byte-compatibility with lock's persist-failure answer and unlock's generic-catch answer;
+  #283/#286 preserve that.
+- Step contract: every mutating operation serializes the round instance it read — the same
+  object it hands to `step` — so **a step MUST mutate that instance in place**. Assigning a
+  derived document to a local and returning it persists nothing.
+- `opts.commit(result)` is the optional predicate on the four mutating ops (`mutateRound`,
+  `mutateRoundRenewing`/`-Raw`, `mutateRoundRetry`): it runs after the step and returning
+  `false` skips the write while still resolving `{ round, result }` — the early-out that
+  keeps a no-op from writing. Omitting it always writes. The `mutateRoundWithBrief*`
+  operations take `RoundAndBriefSteps` instead and always write the brief then the round.
 - Every mutation returns `{ round, result }` (`RoundMutation<T>`): `round` is the same object
   instance the step received and the record wrote, `result` is the step's return value.
   The PureTrack-echoes operation answers a defensive `500 INTERNAL` if the delegated
@@ -204,13 +243,21 @@ don't re-read the source.
   `withPrivateLease` and `withPrivateLeaseRenewing` get the full `rounds/{id}.json` path, and
   the renewing call never passes options; `readJson` gets the path as its 3rd argument.
 - `roundRecord.ts` must not import from `roundTransitions.ts` (or `../functions/`,
-  `./roundAuth.js`), including type-only imports; `operation` is typed `string`.
+  `./roundAuth.js`), including type-only imports; `operation` is typed `string`. The one
+  renewing-lease call is shared by `mutateRoundRenewing` and `mutateRoundRenewingRaw`
+  through a private helper, which keeps the m4/n1 pins green.
 - Pins in `functions/__tests__/roundWriteContract.test.ts`: n1 says `roundRecord.ts`
   contains exactly one each of `"Round not found"`, `"puretrack.crossBlobReconcileRequired"`,
-  `withPrivateLeaseRenewing(`, `withPrivateLease(`, `mutatePureTrackEchoes(` and the
-  `rounds/` and `round-briefs/` path templates; n2 says it never contains the substring
-  naming the executor module. k4 (one reconcile event) and m4 (one renewing-lease call)
-  were re-homed from the executor onto `roundRecord.ts`.
+  `withPrivateLeaseRenewing(`, `withPrivateLease(`, `mutatePureTrackEchoes(` and the same
+  n1 block says `roundPaths.ts` contains exactly one each of the `rounds/` and
+  `round-briefs/` path templates; n2 says the record never contains the substring naming the
+  executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
+  from the executor onto `roundRecord.ts`.
+- `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural guard: it asserts
+  the non-test modules matching `` `rounds/${ ``, the private round-loader declarations and
+  `prefix: "rounds/"` each equal a hard-coded allowlist — round path
+  `["functions/roundsMutate.ts"]`, loaders `["lib/roundTransitions.ts"]`, listing
+  `["functions/puretrack.ts"]`. It must never grow.
 
 ## roundTransitions.ts — the round write table and executor
 
@@ -344,7 +391,7 @@ don't re-read the source.
   **deliberately**; don't hoist it into the handler. `rateLimit.ts:138-164` requires the
   fine scope check to resolve BEFORE the limiter ("a forbidden caller must get 403, never
   429"), and with one read the round is only in hand under the lease. Safe because
-  `withLeaseOnClient` releases in a `finally` (`blob.ts:319-331`) and the limiter is a
+  `withLeaseOnClient` releases in a `finally` (`blob.ts:320-332`) and the limiter is a
   synchronous in-memory token bucket with no I/O. `_evidence.issue8.test.ts`'s
   `coord-scope` cases enforce the 403-before-429 order.
 - `translateStorageError(err)` maps a failure the record did not answer itself: an
@@ -404,7 +451,7 @@ don't re-read the source.
   as a non-404 non-`HttpError` and `translateStorageError` maps it to `500 INTERNAL`.
   `mutateRoundWithBrief`/`mutateRoundWithBriefOrRestore` take `withRoundAndBriefLease`, which
   nests two `withPrivateLeaseRetry` calls that retry 409/412
-  with backoff (`blob.ts:286-304,464-473`), so brief-complete and lock don't pay this cost; unlock
+  with backoff (`blob.ts:287-306,465-474`), so brief-complete and lock don't pay this cost; unlock
   delegates its lease to `mutatePureTrackEchoes`. Making `round` acquisition retry without
   re-charging the limiter is [#293](https://github.com/BritishClubChallenge/bccweb2/issues/293).
   Complete's `roundRenewing` lease (`mutateRoundRenewing`) does not retry acquisition either, exactly as the
@@ -447,9 +494,10 @@ don't re-read the source.
   gate state (`roundGateState.ts`, `unsignedSlots` only). Two
   loaders: `readRoundSignatureLedger(roundId)` (round-wide) and
   `readOccupancySignatureLedger(...)` (occupancy-scoped). Neither lists blobs itself.
-- `reflect.ts` — `reflectRoundSignToFly(roundId)` leases the round, reads the ledger inside the
-  lease and applies `resolveAgainst(brief).applyTo(round)`; it **early-returns unless the
-  round is `BriefComplete`**. `lockRound` runs the same resolution itself before the round
+- `reflect.ts` — `reflectRoundSignToFly(roundId)` runs through `mutateRoundRetry`, reads the ledger inside
+  the lease and applies `resolveAgainst(brief).applyTo(round)`; it **early-returns unless the
+  round is `BriefComplete`** and writes only when a flag actually changed (`commit` on the
+  step's result). `lockRound` runs the same resolution itself before the round
   leaves `BriefComplete` and throws `409 SIGNATURES_INCOMPLETE` on any unsigned Filled slot.
 - `auditLog.ts` — `appendAuditLine(category,payload)` append-only NDJSON (`audit/<cat>-YYYY-MM-DD.jsonl`).
 
