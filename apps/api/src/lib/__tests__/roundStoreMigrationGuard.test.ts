@@ -79,11 +79,14 @@ describe("round store migration guard (issue #283)", () => {
     ]);
   });
 
-  it("(d) roundPaths.js importers match the shrinking allowlist", () => {
+  it("(d) roundPaths.js importers match the settled allowlist", () => {
     // A literal-only check could be bypassed by importing `roundPath(id)` from
     // the leaf instead of building the template; pin every importer (the record
-    // itself is an OWNER and excluded). The leaf-sharing modules (`lib/blob.ts`,
-    // `lib/puretrackStatus.ts`) are added as the migration reaches them.
-    expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([]);
+    // itself is an OWNER and excluded). `lib/blob.ts` (the joint-lease helper)
+    // and `lib/puretrackStatus.ts` (a recorded #284 residual) share the leaf.
+    expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([
+      "lib/blob.ts",
+      "lib/puretrackStatus.ts",
+    ]);
   });
 });
