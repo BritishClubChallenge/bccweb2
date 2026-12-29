@@ -19,7 +19,7 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { randomUUID } from "node:crypto";
-import type { Round, PureTrackGroup } from "@bccweb/types";
+import type { PureTrackGroup } from "@bccweb/types";
 import { RoundSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import { readJson } from "../lib/blobJson.js";
@@ -28,7 +28,7 @@ import {
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import {
   authenticate,
@@ -43,7 +43,7 @@ import {
   releasePureTrackGuard,
 } from "../lib/puretrackGuard.js";
 import { isCoord } from "../lib/roundAuth.js";
-import { readRound } from "../lib/roundRecord.js";
+import { readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
 import { enqueuePureTrackGroupJob } from "../lib/queue.js";
@@ -201,13 +201,7 @@ async function createPureTrackGroupsHandler(
   const id = req.params["id"];
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
-  let round: Round;
-  try {
-    round = await readRound(id);
-  } catch (err: unknown) {
-    if (isNotFound(err)) throw err;
-    throw new HttpError(500, "INTERNAL");
-  }
+  const round = await readRoundOrInternalError(id);
 
   if (!isAdmin(caller.roles) && round.organisingClub?.id !== caller.clubId) {
     return forbiddenResponse();
@@ -267,13 +261,7 @@ async function listPureTrackGroupsHandler(
 
   if (!isAdmin(caller.roles)) {
     // RoundsCoord: verify they belong to the round's organising club
-    let round: Round;
-    try {
-      round = await readRound(roundId);
-    } catch (err: unknown) {
-      if (isNotFound(err)) throw err;
-      throw new HttpError(500, "INTERNAL");
-    }
+    const round = await readRoundOrInternalError(roundId);
 
     if (!round.organisingClub || round.organisingClub.id !== caller.clubId) {
       return forbiddenResponse();

@@ -25,8 +25,8 @@ import {
 import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { canViewRoundDetail, assertCanManageRound } from "../lib/roundAuth.js";
-import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
-import { readRound } from "../lib/roundRecord.js";
+import { HttpError, withErrorHandler } from "../lib/http.js";
+import { readRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
@@ -75,13 +75,7 @@ async function assertCanViewRound(
   caller: CallerIdentity,
   id: string,
 ): Promise<Round> {
-  let round: Round;
-  try {
-    round = await readRound(id);
-  } catch (err: unknown) {
-    if (isNotFound(err)) throw err;
-    throw new HttpError(500, "INTERNAL");
-  }
+  const round = await readRoundOrInternalError(id);
   if (!canViewRoundDetail(caller, round)) {
     throw new HttpError(403, "FORBIDDEN", "You do not have access to this round's brief");
   }

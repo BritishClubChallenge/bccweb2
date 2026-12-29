@@ -187,6 +187,8 @@ don't re-read the source.
   - `readRound(id): Promise<Round>` — unleased read; a missing round is the 404 answer.
   - `readRoundOrNull(id): Promise<Round | null>` — the same read for absence-tolerant
     callers: a missing round is `null`, any other error is rethrown unchanged.
+  - `readRoundOrInternalError(id): Promise<Round>` — the handler-side read: a missing round
+    is the 404 answer, any other failure is the `500 INTERNAL` those handlers answer with.
   - `mutateRound(id, step, opts?): Promise<RoundMutation<T>>`
   - `mutateRoundRenewing(id, step, opts?): Promise<RoundMutation<T>>`
   - `mutateRoundRenewingRaw(id, step, opts?): Promise<RoundMutation<T>>`
@@ -199,6 +201,7 @@ don't re-read the source.
   | --- | --- | --- | --- |
   | `readRound` | none | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `readRoundOrNull` | none | `null` | propagated unchanged |
+  | `readRoundOrInternalError` | none | 404 `NOT_FOUND` `HttpError` | `500 INTERNAL` `HttpError` |
   | `mutateRound` | plain private lease (`withPrivateLease`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundRenewing` | renewing private lease (`withPrivateLeaseRenewing`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundRenewingRaw` | renewing private lease, RAW blob read | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
@@ -211,9 +214,11 @@ don't re-read the source.
   from lease acquisition or the read, or a 404-status storage error thrown from the step);
   **not** the shared `isNotFound` predicate — a `HttpError(404)` thrown by a step is a
   different blob's answer and must pass through untouched. Callers that need absence
-  without a throw use `readRoundOrNull`. `mutateRoundRenewingRaw` reads the blob raw (no
-  `readJson`, so no schema healing and no schema mode gate) for sites that keep their own
-  `RoundSchema.parse` inside the step. The two non-translating operations exist for
+  without a throw use `readRoundOrNull`; handler reads that answer `500 INTERNAL` on a
+  non-404 fault use `readRoundOrInternalError`. `mutateRoundRenewingRaw` reads the blob raw
+  (no `readJson`, so no schema healing and no schema mode gate): sites that take the raw
+  blob for the leased transaction use it, and `igcValidationWorker` additionally
+  `RoundSchema.parse`s inside the step. The two non-translating operations exist for
   byte-compatibility with lock's persist-failure answer and unlock's generic-catch answer;
   #283/#286 preserve that.
 - Step contract: every mutating operation serializes the round instance it read — the same
@@ -243,9 +248,11 @@ don't re-read the source.
   `withPrivateLease` and `withPrivateLeaseRenewing` get the full `rounds/{id}.json` path, and
   the renewing call never passes options; `readJson` gets the path as its 3rd argument.
 - `roundRecord.ts` must not import from `roundTransitions.ts` (or `../functions/`,
-  `./roundAuth.js`), including type-only imports; `operation` is typed `string`. The one
-  renewing-lease call is shared by `mutateRoundRenewing` and `mutateRoundRenewingRaw`
-  through a private helper, which keeps the m4/n1 pins green.
+  `./roundAuth.js`), including type-only imports; `operation` is typed `string`. The four
+  leased mutations share one private `leasedRoundMutation` helper (the lease primitive is
+  passed in; the single `withPrivateLeaseRenewing(` call lives in `renewingLease`), which
+  keeps the m4/n1 pins green. The two cross-blob mutations share `readRoundAndBrief` for
+  the read-round → `beforeBrief` → read-brief front half.
 - Pins in `functions/__tests__/roundWriteContract.test.ts`: n1 says `roundRecord.ts`
   contains exactly one each of `"Round not found"`, `"puretrack.crossBlobReconcileRequired"`,
   `withPrivateLeaseRenewing(`, `withPrivateLease(`, `mutatePureTrackEchoes(` and the same
@@ -254,10 +261,11 @@ don't re-read the source.
   executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
   from the executor onto `roundRecord.ts`.
 - `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural guard: it asserts
-  the non-test modules matching `` `rounds/${ ``, the private round-loader declarations and
-  `prefix: "rounds/"` each equal a hard-coded allowlist — round path
-  `["functions/roundsMutate.ts"]`, loaders `["lib/roundTransitions.ts"]`, listing
-  `["functions/puretrack.ts"]`. It must never grow.
+  the non-test modules matching `` `rounds/${ ``, the private round-loader declarations, the
+  `prefix: "rounds/"` listing and the `roundPaths.js` importers each equal a hard-coded
+  allowlist — round path `["functions/roundsMutate.ts"]`, loaders
+  `["lib/roundTransitions.ts"]`, listing `["functions/puretrack.ts"]`, leaf importers
+  `["lib/blob.ts", "lib/puretrackStatus.ts"]`. It must never grow.
 
 ## roundTransitions.ts — the round write table and executor
 

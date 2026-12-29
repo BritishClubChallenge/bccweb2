@@ -34,8 +34,9 @@
  * back without persisting), and omitting it always writes.
  *
  * `mutateRoundRenewingRaw` reads the blob raw (no `readJson`, so no schema
- * healing and no schema mode gate) for sites that keep their own
- * `RoundSchema.parse` inside the step.
+ * healing and no schema mode gate): sites that take the raw blob for the leased
+ * transaction use it, and `igcValidationWorker` additionally `RoundSchema.parse`s
+ * inside the step.
  */
 
 import type { Round, RoundBrief } from "@bccweb/types";
@@ -118,37 +119,48 @@ export async function readRoundOrNull(id: string): Promise<Round | null> {
   }
 }
 
-/** Round mutation under a plain lease; a missing round becomes the 404 answer. */
-export async function mutateRound<T>(
-  id: string,
-  step: (round: Round) => Promise<T>,
-  opts?: RoundMutationOptions<T>
-): Promise<RoundMutation<T>> {
-  const path = roundPath(id);
+/**
+ * A handler-side read: a missing round is the 404 answer, and any other failure
+ * is the `500 INTERNAL` those handlers answer with. Use this instead of
+ * repeating `try { readRound } catch { 404 → throw, else 500 }`.
+ */
+export async function readRoundOrInternalError(id: string): Promise<Round> {
   try {
-    return await withPrivateLease(path, async (leaseId) => {
-      const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-      const result = await step(round);
-      if (opts?.commit?.(result) !== false) {
-        await writePrivateJson(path, RoundSchema, round, leaseId);
-      }
-      return { round, result };
-    });
+    return await readRound(id);
   } catch (err: unknown) {
-    translateMissingRound(err);
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
   }
 }
 
-/** The one renewing-lease round mutation; the read strategy is the only axis. */
-async function renewingRoundMutation<T>(
+/** A round-blob lease primitive: acquire on `path`, run `fn(leaseId)`, release. */
+type RoundLease = <T>(path: string, fn: (leaseId: string) => Promise<T>) => Promise<T>;
+
+/** Schema-validated read of a round blob (the record's default lease read). */
+function readSchemaRound(path: string): Promise<Round> {
+  return readJson(getPrivateBlobClient(path), RoundSchema, path);
+}
+
+/** Raw read of a round blob: no schema parse, healing or mode gate. */
+async function readRawRound(path: string): Promise<Round> {
+  return (await readBlob(getPrivateBlobClient(path))) as Round;
+}
+
+/**
+ * The one leased round mutation: acquire through the caller's lease primitive,
+ * read (schema or raw), run `step`, write the read instance unless `commit`
+ * says otherwise. A missing round becomes the 404 answer.
+ */
+async function leasedRoundMutation<T>(
   id: string,
+  lease: RoundLease,
   read: (path: string) => Promise<Round>,
   step: (round: Round) => Promise<T>,
   opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
   const path = roundPath(id);
   try {
-    return await withPrivateLeaseRenewing(path, async (leaseId) => {
+    return await lease(path, async (leaseId) => {
       const round = await read(path);
       const result = await step(round);
       if (opts?.commit?.(result) !== false) {
@@ -161,6 +173,24 @@ async function renewingRoundMutation<T>(
   }
 }
 
+/** The renewing lease primitive; one literal occurrence keeps the m4/n1 pins. */
+const renewingLease: RoundLease = (path, fn) => withPrivateLeaseRenewing(path, fn);
+
+/** Round mutation under a plain lease; a missing round becomes the 404 answer. */
+export async function mutateRound<T>(
+  id: string,
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
+): Promise<RoundMutation<T>> {
+  return leasedRoundMutation(
+    id,
+    (path, fn) => withPrivateLease(path, fn),
+    readSchemaRound,
+    step,
+    opts
+  );
+}
+
 /**
  * Round mutation under a renewing lease, for work too long for one 30s
  * acquisition; a missing round becomes the 404 answer.
@@ -170,30 +200,20 @@ export async function mutateRoundRenewing<T>(
   step: (round: Round) => Promise<T>,
   opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
-  return renewingRoundMutation(
-    id,
-    (path) => readJson(getPrivateBlobClient(path), RoundSchema, path),
-    step,
-    opts
-  );
+  return leasedRoundMutation(id, renewingLease, readSchemaRound, step, opts);
 }
 
 /**
  * Round mutation under a renewing lease with a RAW blob read (no `readJson`, so
- * no schema healing or mode gate — sites keep their own `RoundSchema.parse`
- * inside the step); a missing round becomes the 404 answer.
+ * no schema healing or mode gate); `igcValidationWorker` additionally
+ * `RoundSchema.parse`s inside the step. A missing round becomes the 404 answer.
  */
 export async function mutateRoundRenewingRaw<T>(
   id: string,
   step: (round: Round) => Promise<T>,
   opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
-  return renewingRoundMutation(
-    id,
-    async (path) => (await readBlob(getPrivateBlobClient(path))) as Round,
-    step,
-    opts
-  );
+  return leasedRoundMutation(id, renewingLease, readRawRound, step, opts);
 }
 
 /**
@@ -205,19 +225,25 @@ export async function mutateRoundRetry<T>(
   step: (round: Round) => Promise<T>,
   opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
-  const path = roundPath(id);
-  try {
-    return await withPrivateLeaseRetry(path, async (leaseId) => {
-      const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-      const result = await step(round);
-      if (opts?.commit?.(result) !== false) {
-        await writePrivateJson(path, RoundSchema, round, leaseId);
-      }
-      return { round, result };
-    });
-  } catch (err: unknown) {
-    translateMissingRound(err);
-  }
+  return leasedRoundMutation(
+    id,
+    (path, fn) => withPrivateLeaseRetry(path, fn),
+    readSchemaRound,
+    step,
+    opts
+  );
+}
+
+/** Read the leased round, run `beforeBrief`, then read the leased brief. */
+async function readRoundAndBrief(
+  roundBlobPath: string,
+  briefBlobPath: string,
+  beforeBrief: (round: Round) => void
+): Promise<RoundAndBrief> {
+  const round = await readJson(getPrivateBlobClient(roundBlobPath), RoundSchema, roundBlobPath);
+  beforeBrief(round);
+  const brief = await readJson(getPrivateBlobClient(briefBlobPath), BriefSchema, briefBlobPath);
+  return { round, brief };
 }
 
 /**
@@ -234,9 +260,7 @@ export async function mutateRoundWithBrief<T>(
   const bPath = briefPath(id);
   try {
     return await withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
-      const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-      steps.beforeBrief(round);
-      const brief = await readJson(getPrivateBlobClient(bPath), BriefSchema, bPath);
+      const { round, brief } = await readRoundAndBrief(path, bPath, steps.beforeBrief);
       const result = await steps.mutate({ round, brief });
       await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
       await writePrivateJson(path, RoundSchema, round, roundLeaseId);
@@ -262,9 +286,7 @@ export function mutateRoundWithBriefOrRestore<T>(
   const path = roundPath(id);
   const bPath = briefPath(id);
   return withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
-    const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
-    steps.beforeBrief(round);
-    const brief = await readJson(getPrivateBlobClient(bPath), BriefSchema, bPath);
+    const { round, brief } = await readRoundAndBrief(path, bPath, steps.beforeBrief);
     const briefClient = getPrivateBlockBlobClient(bPath);
     const originalBriefBytes = await briefClient.downloadToBuffer();
     const result = await steps.mutate({ round, brief });
