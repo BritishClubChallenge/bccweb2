@@ -8,10 +8,11 @@ Tests run on [Vitest](https://vitest.dev). Run the API tests with:
 - `make test` (from repo root) — runs the full Vitest workspace
 - `npx vitest run path/to/file.test.ts` — single file
 
-Prerequisite:
-
-- Start Azurite first: `make azurite` (from repo root; API tests create
-  per-file Azurite containers and will fail without it).
+Azurite is managed for you: `make test` and `npm run test:watch` go through
+`scripts/with-azurite.mjs`, which starts a fresh in-memory emulator when none is
+running and stops it afterwards (or reuses one already on `:10000`). Each test
+file provisions its own per-file containers. If you run `npx vitest` directly
+you must start Azurite yourself (`make azurite`).
 
 ### PureTrack integration tests (opt-in, live API)
 

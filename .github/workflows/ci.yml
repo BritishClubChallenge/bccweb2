@@ -61,9 +61,10 @@ jobs:
         run: npm run lint
 
   # ── 1. Tests ───────────────────────────────────────────────────────────────────
-  # API integration tests talk to Azurite on 127.0.0.1:10000 (the connection
-  # string is defaulted in apps/api/src/__tests__/helpers/setup.ts). Each API test
-  # file provisions its own per-file containers, so no seeding is required here.
+  # Test entrypoints own a fresh in-memory Azurite via scripts/with-azurite.mjs
+  # (started when absent, reused when already running). Tests talk to it on
+  # 127.0.0.1:10000 (defaulted in apps/api/src/__tests__/helpers/setup.ts). Each
+  # API test file provisions its own per-file containers, so no seeding is needed.
   test:
     name: Tests
     runs-on: ubuntu-latest
@@ -76,10 +77,6 @@ jobs:
         with:
           build: build
 
-      # Native Azurite (npx) needs node_modules populated by the step above.
-      - name: Start Azurite
-        uses: ./.github/actions/azurite
-
       # scripts/migrate is a standalone package outside the npm workspaces, with
       # its own package-lock.json. Install it separately so that lockfile drift
       # is caught by `npm ci`, and its node:test smoke suite can run locally.
@@ -89,7 +86,7 @@ jobs:
 
       # Discover this suite so a new migration test cannot be silently skipped.
       - name: Run migration script tests
-        run: node --test scripts/migrate/__tests__/*.test.mjs
+        run: node scripts/with-azurite.mjs -- node --test scripts/migrate/__tests__/*.test.mjs
 
       - name: Run tests
         run: make test
@@ -101,7 +98,7 @@ jobs:
         run: npm run admin:test
 
       # The three heavy/slow API lib tests are excluded from `make test`; CI can
-      # afford the extra minute, so cover them here while Azurite is already up.
+      # afford the extra minute, so cover them with their own fresh emulator.
       - name: Run heavy tests
         run: make test-heavy
 

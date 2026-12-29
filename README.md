@@ -44,7 +44,10 @@ mise install
 Provides Node 24.16.0, Terraform, and `azure-functions-core-tools` 4.12.0.
 
 You also need: npm ≥ 10. No Docker required — Azurite (the Azure Storage
-emulator) runs natively from the pinned `azurite` devDependency.
+emulator) runs natively from the pinned `azurite` devDependency, in-memory
+(`--inMemoryPersistence`), so its state resets whenever it restarts. The test
+commands manage Azurite for you (`scripts/with-azurite.mjs`); you only start it
+explicitly for the split dev workflow below.
 
 ## Quick Start
 
@@ -68,7 +71,7 @@ foreground process; Ctrl-C stops it all.
 ### Run pieces individually
 
 ```sh
-make azurite                   # Storage emulator on :10000 (--skipApiVersionCheck)
+make azurite                   # In-memory storage emulator on :10000 (--skipApiVersionCheck)
 make dev-api                   # Functions host on :7071 (needs Azurite)
 make dev-web                   # Vite dev server on :5173 (proxies /api, /blob)
 ```
@@ -79,7 +82,7 @@ make dev-web                   # Vite dev server on :5173 (proxies /api, /blob)
 |---|---|
 | `make build` | Full build in dependency order |
 | `make typecheck` | `tsc --noEmit` across all workspaces |
-| `make test` | Run Vitest. **API tests require Azurite running (`make azurite`).** |
+| `make test` | Run Vitest. API tests get a fresh in-memory Azurite automatically (reused if one is already running). |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run e2e` | Playwright E2E (see [tests/e2e/README.md](tests/e2e/README.md)) |
 | `npm run lint` | ESLint across all workspaces + `tests/e2e`/`scripts`, then the SPDX license-header check |

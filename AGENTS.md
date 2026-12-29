@@ -129,10 +129,10 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 | ---------------- | ------------------------------------------------------------------------- |
 | `make build`     | Full build in dependency order. Prefer over `npm run build`.              |
 | `make typecheck` | `tsc --noEmit` across all workspaces.                                     |
-| `make test`      | `vitest run` (workspace mode). **Requires Azurite up for API tests.**     |
-| `make test-heavy`| The 3 excluded heavy API tests (see Testing).                            |
+| `make test`      | `vitest run` (workspace mode). Owns a fresh in-memory Azurite for API tests. |
+| `make test-heavy`| The 3 excluded heavy API tests (see Testing), with their own emulator.     |
 | `make dev`       | Full stack natively (Azurite + API + Web); Ctrl-C stops everything.       |
-| `make azurite`   | Azurite alone, natively (`--skipApiVersionCheck`), for the 3-terminal workflow. |
+| `make azurite`   | Azurite alone, in-memory (`--inMemoryPersistence --skipApiVersionCheck`), for the 3-terminal workflow. |
 | `make dev-api` / `dev-web` | Functions host `:7071` (needs Azurite) / Vite dev `:5173`.      |
 | `make seed`      | Generate/reuse private admin credentials, then seed fixtures.              |
 | `make seed-rounds` | Optional 4-round browsing data; not a `make loadtest` prerequisite.       |
@@ -142,9 +142,18 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 | `npm run e2e`    | Playwright (`tests/e2e/playwright.config.ts`, base URL `:5173`).          |
 | `npm run lint`   | eslint all workspaces + `tests/e2e` + `scripts`; each workspace has its own `lint` (`eslint src --max-warnings 0`), then the SPDX header check (`license:check`). |
 
-Single-file: `npx vitest run path/to/file.test.ts`. Watch: `npm run test:watch`.
-No Docker: Azurite runs natively from the pinned `azurite` devDependency via
-`make azurite` / `make dev` (`scripts/dev-stack.mjs` orchestrates the latter).
+Single-file: `node scripts/with-azurite.mjs -- npx vitest run path/to/file.test.ts`.
+Watch: `npm run test:watch` (both manage Azurite).
+No Docker: Azurite runs natively from the pinned `azurite` devDependency, in-memory,
+and the test tooling owns its lifecycle. Test entrypoints (`make test`,
+`make test-heavy`, `make test-integration`, `npm run fixtures:test` / `admin:test`)
+go through `scripts/with-azurite.mjs`: if an Azurite is already reachable on `:10000`
+they reuse it, otherwise they start a fresh in-memory one and stop it on exit. This
+keeps each test invocation from inheriting a long-lived emulator's accumulated state
+(Azurite's on-disk extents are append-only and never reclaimed — tens of MB per run —
+and in-memory is ~2× faster per blob op). `make azurite` / `make dev`
+(`scripts/dev-stack.mjs`) remain for the 3-terminal workflow. Local emulator state is
+ephemeral: re-run `make seed` (and `make seed-rounds`) after each restart.
 
 **Load testing**: canonical fixtures are 500 pilots / 25 clubs / 50 teams / 10
 pilots per team, with 25 coordinators and 50 captains. `make loadtest` is one Node

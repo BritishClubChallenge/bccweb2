@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 British Club Challenge authors
 # SPDX-License-Identifier: MPL-2.0
 name: Start Azurite
-description: Start Azurite natively (from the pinned npm devDependency) and wait up to 60 seconds for it to become ready
+description: Start Azurite natively in-memory (from the pinned npm devDependency) and wait up to 60 seconds for it to become ready
 
 runs:
   using: "composite"
@@ -9,7 +9,7 @@ runs:
     - name: Start Azurite
       shell: bash
       run: |
-        npx azurite --location .azurite --skipApiVersionCheck --silent &
+        npx azurite --inMemoryPersistence --skipApiVersionCheck --silent &
 
     - name: Wait for Azurite
       shell: bash
