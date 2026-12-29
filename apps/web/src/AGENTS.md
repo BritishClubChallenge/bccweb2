@@ -82,7 +82,11 @@ Key pages: `RoundManage.tsx` (~281 — coordinator control-panel shell: loads th
 `PilotProfile.tsx` (view/edit profile). `RoundWorkflowActions` offers exactly the actions
 `@bccweb/types` `availableRoundActions(status)` says are legal; `pages/rounds/roundWorkflowPresentation.ts`
 owns their labels/colours/display order/confirm-first flags and the typed `workflowActionPath`
-helper (built from the shared `ROUND_WORKFLOW` segment). The auxiliary `Re-sync Sign-to-Fly`
+helper (built from the shared `ROUND_WORKFLOW` segment). It also receives the round view's
+manager-only `gateState` (`RoundGateState`) and, for `lock`/`complete`, disables the button
+and renders `RoundGateFailureNotice` (rule + blocking pilot names) when the server-computed
+gate would reject; the API handlers remain the enforcement, so a stale view still gets the
+structured 409 on click. The auxiliary `Re-sync Sign-to-Fly`
 and `Recreate PureTrack Groups` actions are intentionally outside the transition table.
 Mutation examples: `CreateRound.tsx` →
 `api.post("rounds",…)`; `RegisterForRound.tsx` → `…/register-self`; `PilotProfile.tsx` →
