@@ -134,7 +134,15 @@ export function requireFrozenBrief(brief: RoundBrief | null): RoundBrief {
   return brief;
 }
 
-/** True when the brief has a frozen hash that still matches its material content. */
+/**
+ * True when the brief has a frozen hash that still matches its material content.
+ * The round view's lock gate uses this to mirror `assertFrozenBriefIntact`: a
+ * tampered brief makes the lock handler reject with `BRIEF_HASH_MISMATCH`
+ * before it ever checks signatures, and signing/override is rejected too, so a
+ * `SIGNATURES_INCOMPLETE` notice would disable the button on a reason the
+ * operator cannot clear by signing. Leave the gate null and let the handler
+ * answer with the earlier error.
+ */
 export function isFrozenBriefIntact(brief: RoundBrief): boolean {
   return brief.hash !== undefined && computeBriefHash(brief) === brief.hash;
 }

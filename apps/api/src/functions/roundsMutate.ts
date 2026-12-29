@@ -79,15 +79,12 @@ import {
 } from "../lib/puretrackStatus.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
+import { buildInitialBrief, readBriefOrNull } from "../lib/roundBrief.js";
 import { computeBriefHash, MATERIAL_BRIEF_FIELDS } from "../lib/signTofly/briefVersion.js";
 import { readRoundSignatureLedger, type SignToFlyResolution, type SignatureLedgerView } from "../lib/signTofly/resolution.js";
 
-/** The three coordinator-authored times that now live on the brief, not the Round. */
-export interface BriefTimes {
-  briefingTime?: string;
-  checkInByTime?: string;
-  landByTime?: string;
-}
+// Re-exported for the tests that import the seed builder from this module.
+export { buildInitialBrief };
 
 // Schemas for blobs without dedicated re-exports.
 const PilotSummariesSchema = z.array(PilotSummarySchema);
@@ -543,7 +540,7 @@ function briefCompleteRound(
 
   return applyRoundWrite(req, ctx, "briefComplete", {
     gate: async ({ id }) => {
-      const brief = await readExistingBriefForLock(id);
+      const brief = await readBriefOrInternalError(id);
       if (!brief) {
         throw new HttpError(409, "BRIEF_REQUIRED", "A brief must exist before brief-complete");
       }
@@ -604,46 +601,16 @@ function reopenBrief(
 // ─── POST /api/rounds/{id}/lock ───────────────────────────────────────────────
 
 /**
- * The single brief "seed" source. Shared by every create path — eager create
- * (createRound), lazy-create on first edit (T6) and on first image (T9) — so all
- * three converge on a byte-identical document for the same inputs (bar
- * `generatedAt`). Reads the site INTERNALLY for `guideUrl`; copies siteName/W3W
- * from `round.site` and date/club from the round; leaves safety/narrative blank;
- * sets `imagePaths:[]`, `teams:[]`, `version:1` and NO `hash` (frozen at first
- * brief-complete — T7).
+ * The pre-lease brief read: absence is `null`, any other storage failure is the
+ * `500 INTERNAL` the brief-complete and lock gates answer with (P1 — pinned by
+ * `lockRoundTransition` c3).
  */
-export async function buildInitialBrief(
-  round: Round,
-  times?: BriefTimes,
-): Promise<RoundBrief> {
-  let siteGuideUrl: string | undefined;
+async function readBriefOrInternalError(id: string): Promise<RoundBrief | null> {
   try {
-    const sitePath = `sites/${round.site.id}.json`;
-    const site = await readJson(getPrivateBlobClient(sitePath), SiteSchema, sitePath);
-    siteGuideUrl = site.guideUrl;
+    return await readBriefOrNull(id);
   } catch {
-    siteGuideUrl = undefined;
+    throw new HttpError(500, "INTERNAL");
   }
-
-  return {
-    roundId: round.id,
-    generatedAt: new Date().toISOString(),
-    date: round.date,
-    siteName: round.site.name,
-    guideUrl: siteGuideUrl,
-    parkingW3W: round.site.parkingW3W,
-    briefingW3W: round.site.briefingW3W,
-    takeOffW3W: round.site.takeOffW3W,
-    briefingTime: times?.briefingTime,
-    checkInByTime: times?.checkInByTime,
-    landByTime: times?.landByTime,
-    organisingClubName: round.organisingClub?.name,
-    pureTrackGroupName: round.pureTrackGroupName,
-    pureTrackGroupSlug: round.pureTrackGroupSlug,
-    imagePaths: [],
-    version: 1,
-    teams: [],
-  };
 }
 
 export async function buildBriefTeams(round: Round): Promise<BriefTeamEntry[]> {
@@ -697,16 +664,6 @@ export async function buildBriefTeams(round: Round): Promise<BriefTeamEntry[]> {
         ),
       }))
   );
-}
-
-async function readExistingBriefForLock(id: string): Promise<RoundBrief | null> {
-  const path = `round-briefs/${id}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), BriefSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) return null;
-    throw new HttpError(500, "INTERNAL");
-  }
 }
 
 async function mergeBriefForLock(
@@ -965,7 +922,7 @@ function lockRound(req: HttpRequest, ctx: InvocationContext): Promise<HttpRespon
       // then persist BOTH the brief JSON and the Locked round atomically under
       // the round+brief leases. The brief must already exist (brief-complete
       // froze it) — a missing blob cannot be leased.
-      if (!(await readExistingBriefForLock(id))) {
+      if (!(await readBriefOrInternalError(id))) {
         throw new HttpError(
           409,
           "BRIEF_REQUIRED",

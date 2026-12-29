@@ -16,6 +16,7 @@ import {
 import { readJson, writePrivateJson } from "./blobJson.js";
 import type { PureTrackRoundResult } from "./puretrack.js";
 import type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
+import { readBriefForLease, writeBrief } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
@@ -161,18 +162,14 @@ export async function mutatePureTrackEchoes(
       RoundSchema,
       path,
     );
-    const originalBrief: RoundBrief = await readJson(
-      getPrivateBlobClient(bPath),
-      BriefSchema,
-      bPath,
-    );
+    const originalBrief: RoundBrief = await readBriefForLease(roundId);
     const briefClient = getPrivateBlockBlobClient(bPath);
     const originalBriefBytes = await briefClient.downloadToBuffer();
     const round = structuredClone(originalRound);
     const brief = structuredClone(originalBrief);
     if (!(await mutation({ round, brief }))) return false;
 
-    await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
+    await writeBrief(roundId, brief, briefLeaseId);
     try {
       await writePrivateJson(path, RoundSchema, round, roundLeaseId);
     } catch (roundWriteError: unknown) {

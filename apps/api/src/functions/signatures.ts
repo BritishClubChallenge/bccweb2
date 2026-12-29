@@ -8,11 +8,9 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import type { Round, RoundBrief } from "@bccweb/types";
-import { BriefSchema } from "@bccweb/schemas";
-import { getPrivateBlobClient } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
+import { readBriefOrNull } from "../lib/roundBrief.js";
 import { readRound } from "../lib/roundRecord.js";
 import { getActiveWording } from "../lib/signTofly/wording.js";
 import { computeBriefHash } from "../lib/signTofly/briefVersion.js";
@@ -30,8 +28,6 @@ import { reflectRoundSignToFly } from "../lib/signTofly/reflect.js";
 import { enqueueSignToFlyReflect } from "../lib/queue.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
-
-type RoundBriefWithVersion = RoundBrief & { version?: number };
 
 async function queueReflect(roundId: string): Promise<void> {
   try {
@@ -261,20 +257,10 @@ async function reflectSignToFly(
   return { status: 200, jsonBody: updated };
 }
 
-async function readBriefOrNull(roundId: string): Promise<RoundBriefWithVersion | null> {
-  const path = `round-briefs/${roundId}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), BriefSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) return null;
-    throw err;
-  }
-}
-
 // G2: a signature may only attach to a FROZEN, untampered brief — a missing or
 // hash-less brief is BRIEF_REQUIRED (no lazy-create on the signing path), and a
 // `hash` that no longer matches the material content is rejected.
-async function requireFrozenBrief(roundId: string): Promise<RoundBriefWithVersion> {
+async function requireFrozenBrief(roundId: string): Promise<RoundBrief> {
   const brief = await readBriefOrNull(roundId);
   if (!brief || !brief.hash) {
     throw new HttpError(409, "BRIEF_REQUIRED", "Round brief must be finalised before signing");
