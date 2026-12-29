@@ -208,10 +208,11 @@ const conflict = (status: RoundStatus) => ({
   code: "CONFLICT",
   detail: `Expected status Locked, got ${status}`,
 });
-const unaccounted = (pilotId: string) => ({
+const unaccounted = (pilotId: string, teamId: string) => ({
   error: "Conflict",
   code: "PILOTS_NOT_ACCOUNTED_FOR",
-  detail: `Unaccounted-for slots: Alpha #1 (${pilotId})`,
+  detail: "1 filled slot not accounted for",
+  slots: [{ teamId, teamName: "Alpha", placeInTeam: 1, pilotId }],
 });
 
 // ─── Fixture (shaped like completeRoundAccountedFor.test.ts:34-63) ───────────
@@ -219,6 +220,7 @@ const unaccounted = (pilotId: string) => ({
 interface Ctx {
   readonly roundId: string;
   readonly pilotId: string;
+  readonly teamId: string;
   readonly clubId: string;
   readonly year: number;
   readonly admin: Pick<User, "id" | "email">;
@@ -282,6 +284,7 @@ async function seedCompletable(
   return {
     roundId,
     pilotId,
+    teamId,
     clubId,
     year,
     admin: { id: admin.id, email: admin.email },
@@ -536,7 +539,10 @@ describe("completeRound contract characterisation (issue 276, red-first)", () =>
     const res = await complete(ctx.admin, ctx.roundId);
 
     expect(res.status).toBe(409);
-    expect(res.jsonBody).toEqual(unaccounted(ctx.pilotId));
+    expect(res.jsonBody).toEqual(unaccounted(ctx.pilotId, ctx.teamId));
+    const detail = (res.jsonBody as { detail: string }).detail;
+    expect(detail).not.toContain(ctx.pilotId);
+    expect(detail).not.toContain("Alpha");
     expect(await bytes(`rounds/${ctx.roundId}.json`)).toEqual(roundBefore);
     expect(updateRoundsIndex).not.toHaveBeenCalled();
     expect(recomputeSeason).not.toHaveBeenCalled();
@@ -583,7 +589,7 @@ describe("completeRound contract characterisation (issue 276, red-first)", () =>
     const res = await complete(ctx.admin, ctx.roundId);
 
     expect(res.status).toBe(409);
-    expect(res.jsonBody).toEqual(unaccounted(ctx.pilotId));
+    expect(res.jsonBody).toEqual(unaccounted(ctx.pilotId, ctx.teamId));
     const persisted = (await readPrivateJson<Round>(roundPath))!;
     expect(persisted.status).toBe("Locked");
     expect(persisted.scoring).toBeUndefined();

@@ -275,10 +275,14 @@ describe("round lifecycle integration", () => {
     const res = await completeRound(ctx);
 
     expect(res.status).toBe(409);
-    expect((res.jsonBody as { code?: string }).code).toBe("PILOTS_NOT_ACCOUNTED_FOR");
-    expect((res.jsonBody as { detail?: string }).detail).toBe(
-      `Unaccounted-for slots: Alpha #1 (${ctx.pilotId})`,
-    );
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "PILOTS_NOT_ACCOUNTED_FOR",
+      detail: "1 filled slot not accounted for",
+      slots: [
+        { teamId: ctx.teamId, teamName: "Alpha", placeInTeam: 1, pilotId: ctx.pilotId },
+      ],
+    });
     const persisted = await readPrivateJson<Round>(path);
     expect(persisted).toMatchObject({ status: "Locked", isLocked: true });
   });

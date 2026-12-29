@@ -113,10 +113,12 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     const res = await complete(roundId, user);
 
     expect(res.status).toBe(409);
-    expect((res.jsonBody as { code: string }).code).toBe("PILOTS_NOT_ACCOUNTED_FOR");
-    expect((res.jsonBody as { detail: string }).detail).toBe(
-      `Unaccounted-for slots: ${teamName} #1 (${pilotId})`,
-    );
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "PILOTS_NOT_ACCOUNTED_FOR",
+      detail: "1 filled slot not accounted for",
+      slots: [{ teamId, teamName, placeInTeam: 1, pilotId }],
+    });
 
     const stored = await readPrivateJson<Round>(path);
     expect(stored?.status).toBe("Locked");
@@ -125,7 +127,7 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     expect(vi.mocked(recomputeSeason)).not.toHaveBeenCalled();
   });
 
-  it("B: two unaccounted Filled slots across two teams -> 409, detail lists both in order", async () => {
+  it("B: two unaccounted Filled slots across two teams -> 409, slots list both in order", async () => {
     const teamAId = randomUUID();
     const teamAName = "Alpha";
     const pilotAId = randomUUID();
@@ -155,10 +157,15 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     const res = await complete(roundId, user);
 
     expect(res.status).toBe(409);
-    expect((res.jsonBody as { code: string }).code).toBe("PILOTS_NOT_ACCOUNTED_FOR");
-    expect((res.jsonBody as { detail: string }).detail).toBe(
-      `Unaccounted-for slots: ${teamAName} #1 (${pilotAId}); ${teamBName} #1 (${pilotBId})`,
-    );
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "PILOTS_NOT_ACCOUNTED_FOR",
+      detail: "2 filled slots not accounted for",
+      slots: [
+        { teamId: teamAId, teamName: teamAName, placeInTeam: 1, pilotId: pilotAId },
+        { teamId: teamBId, teamName: teamBName, placeInTeam: 1, pilotId: pilotBId },
+      ],
+    });
   });
 
   it("C: every Filled slot accountedFor -> 200, Complete, recomputeSeason fired for the round's year", async () => {
@@ -236,7 +243,7 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     expect((res.jsonBody as { code: string }).code).toBe("PILOTS_NOT_ACCOUNTED_FOR");
   });
 
-  it("F: Filled slot with pilotId null still blocks, renders (null)", async () => {
+  it("F: Filled slot with pilotId null still blocks, reports pilotId null", async () => {
     const teamId = randomUUID();
     const teams: SeedTeam[] = [
       {
@@ -254,8 +261,12 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     const res = await complete(roundId, user);
 
     expect(res.status).toBe(409);
-    expect((res.jsonBody as { code: string }).code).toBe("PILOTS_NOT_ACCOUNTED_FOR");
-    expect((res.jsonBody as { detail: string }).detail).toContain("(null)");
+    expect(res.jsonBody).toEqual({
+      error: "Conflict",
+      code: "PILOTS_NOT_ACCOUNTED_FOR",
+      detail: "1 filled slot not accounted for",
+      slots: [{ teamId, teamName: "Alpha", placeInTeam: 1, pilotId: null }],
+    });
   });
 
   it("G: round with no teams at all -> 200, nothing to gate on", async () => {
