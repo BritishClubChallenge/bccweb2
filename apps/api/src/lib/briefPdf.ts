@@ -14,6 +14,7 @@ import {
   sendEmail,
 } from "./email.js";
 import { mutateRound, mutateRoundRenewing } from "./roundRecord.js";
+import { briefPdfPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
 const MAX_PDF_ERROR_LENGTH = 200;
@@ -39,7 +40,7 @@ export async function commitBriefPdfReady(
   pdfBuffer: Buffer,
   opts: CommitBriefPdfReadyOptions,
 ): Promise<{ committed: boolean }> {
-  const pdfPath = `round-briefs/${roundId}.pdf`;
+  const pdfPath = briefPdfPath(roundId);
 
   const mutation = await mutateRoundRenewing(
     roundId,

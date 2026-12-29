@@ -5,7 +5,7 @@ import type {
   Round,
   RoundBrief,
 } from "@bccweb/types";
-import { BriefSchema, RoundSchema } from "@bccweb/schemas";
+import { RoundSchema } from "@bccweb/schemas";
 
 import {
   getPrivateBlobClient,
@@ -16,6 +16,11 @@ import {
 import { readJson, writePrivateJson } from "./blobJson.js";
 import type { PureTrackRoundResult } from "./puretrack.js";
 import type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
+import {
+  ensureBriefPlaceholder,
+  readBriefForLease,
+  writeBrief,
+} from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
@@ -153,7 +158,7 @@ export async function mutatePureTrackEchoes(
 ): Promise<boolean> {
   const path = roundPath(roundId);
   const bPath = briefPath(roundId);
-  await ensureBriefExists(bPath, roundId);
+  await ensureBriefPlaceholder(roundId);
 
   return withRoundAndBriefLease(roundId, async (roundLeaseId, briefLeaseId) => {
     const originalRound: Round = await readJson(
@@ -161,18 +166,14 @@ export async function mutatePureTrackEchoes(
       RoundSchema,
       path,
     );
-    const originalBrief: RoundBrief = await readJson(
-      getPrivateBlobClient(bPath),
-      BriefSchema,
-      bPath,
-    );
+    const originalBrief: RoundBrief = await readBriefForLease(roundId);
     const briefClient = getPrivateBlockBlobClient(bPath);
     const originalBriefBytes = await briefClient.downloadToBuffer();
     const round = structuredClone(originalRound);
     const brief = structuredClone(originalBrief);
     if (!(await mutation({ round, brief }))) return false;
 
-    await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
+    await writeBrief(roundId, brief, briefLeaseId);
     try {
       await writePrivateJson(path, RoundSchema, round, roundLeaseId);
     } catch (roundWriteError: unknown) {
@@ -231,28 +232,6 @@ function applyPureTrackResult(
   }
 }
 
-async function ensureBriefExists(bPath: string, roundId: string): Promise<void> {
-  const placeholder: RoundBrief = {
-    roundId,
-    generatedAt: new Date().toISOString(),
-    date: "1970-01-01",
-    siteName: "Pending",
-    teams: [],
-  };
-  try {
-    await writePrivateJson<RoundBrief>(
-      bPath,
-      BriefSchema,
-      placeholder,
-      undefined,
-      { ifNoneMatch: "*" },
-    );
-  } catch (error: unknown) {
-    const statusCode = statusCodeOf(error);
-    if (statusCode !== 409 && statusCode !== 412) throw error;
-  }
-}
-
 function statusResult(
   updated: boolean,
   previousStatus: PureTrackStatus | undefined,
@@ -278,11 +257,6 @@ function sanitizePureTrackError(error: string | undefined): string | undefined {
     return error;
   }
   return REDACTED_ERROR_TEXT;
-}
-
-function statusCodeOf(error: unknown): number | undefined {
-  if (!(error instanceof Object) || !("statusCode" in error)) return undefined;
-  return typeof error.statusCode === "number" ? error.statusCode : undefined;
 }
 
 function errorName(error: unknown): string {

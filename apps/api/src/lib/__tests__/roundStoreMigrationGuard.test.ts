@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MPL-2.0
 /**
  * Structural gate for the round store: the round record (`lib/roundRecord.ts`)
- * and its path leaf (`lib/roundPaths.ts`) own round storage access. Rows (a)
- * and (c) are zero-allowlist properties (the owner pair is excluded): no
+ * and its path leaf (`lib/roundPaths.ts`) own round storage access, and the
+ * round brief module (`lib/roundBrief.ts`) owns the brief blob's reads. Rows
+ * (a) and (c) are zero-allowlist properties (the owner pair is excluded): no
  * non-owner module builds a round path or lists with a literal round prefix.
- * Rows (b), (d) and (e) are exact membership sets (one loader, the four leaf
- * importers, the one prefix consumer) that must never grow, so a non-owner module that reaches round
- * storage directly fails the build. Set equality (not `toContain`) keeps the
- * gate exact and makes any intentional ownership change a deliberate edit here.
+ * Rows (b), (d), (e) and (f) are exact membership sets (one loader, the leaf's
+ * importers, the one prefix consumer, the one brief reader) that must never
+ * grow, so a non-owner module that reaches round storage directly fails the
+ * build. Set equality (not `toContain`) keeps the gate exact and makes any
+ * intentional ownership change a deliberate edit here.
  *
  * Known limit: these rows cannot catch a fully obfuscated path
  * (`["rounds", id + ".json"].join("/")`) or a new raw-container round access;
@@ -27,8 +29,13 @@ const SRC = path.resolve(HERE, "..", "..");
 /** The record and its path leaf are the owners; the gate never counts them. */
 const OWNERS = new Set(["lib/roundRecord.ts", "lib/roundPaths.ts"]);
 
-/** Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path. */
-async function nonTestSources(): Promise<Map<string, string>> {
+/**
+ * Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path.
+ * `includeOwners` keeps the round owners in the map for the rows that are not
+ * about round-path ownership (e.g. the brief-read row), so they cannot hide a
+ * regression behind their exclusion from the round-only rows.
+ */
+async function nonTestSources(includeOwners = false): Promise<Map<string, string>> {
   const sources = new Map<string, string>();
   async function walk(dir: string): Promise<void> {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -38,7 +45,7 @@ async function nonTestSources(): Promise<Map<string, string>> {
         await walk(full);
       } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
         const rel = path.relative(SRC, full).split(path.sep).join("/");
-        if (OWNERS.has(rel)) continue;
+        if (!includeOwners && OWNERS.has(rel)) continue;
         sources.set(rel, await fs.readFile(full, "utf8"));
       }
     }
@@ -48,6 +55,15 @@ async function nonTestSources(): Promise<Map<string, string>> {
 }
 
 const SOURCES = await nonTestSources();
+const ALL_SOURCES = await nonTestSources(true);
+
+function filesMatchingIn(sources: Map<string, string>, pattern: RegExp): string[] {
+  const matched: string[] = [];
+  for (const [rel, source] of sources) {
+    if (pattern.test(source)) matched.push(rel);
+  }
+  return matched.sort();
+}
 
 function filesMatching(pattern: RegExp): string[] {
   const matched: string[] = [];
@@ -126,10 +142,13 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     // itself is an OWNER and excluded). Set equality: the set must never grow.
     // Single-quoted, backticked and dynamic imports (`./roundPaths.js`) count too.
     expect(filesMatching(/["'`][^"'`]*roundPaths\.js["'`]/)).toEqual([
+      "functions/brief.ts",
       "functions/puretrack.ts",
       "functions/roundsMutate.ts",
       "lib/blob.ts",
+      "lib/briefPdf.ts",
       "lib/puretrackStatus.ts",
+      "lib/roundBrief.ts",
     ]);
   });
 
@@ -141,5 +160,17 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     expect(filesMatching(/roundsPrefix\b/)).toEqual([
       "functions/puretrack.ts",
     ]);
+  });
+
+  it("(f) brief-blob reads are owned by lib/roundBrief.ts", () => {
+    // Every round-brief read funnels through the brief module's read
+    // primitives; a `readJson` of a BriefSchema blob anywhere else is a new
+    // brief read that bypassed it. The pattern spans newlines and arbitrary
+    // argument nesting (a client argument can itself call a path builder).
+    // Scanned over ALL_SOURCES: the round owners are excluded from the
+    // round-path rows, and `roundRecord.ts` used to hold one of these reads.
+    expect(
+      filesMatchingIn(ALL_SOURCES, /readJson\([^;]*?BriefSchema/s),
+    ).toEqual(["lib/roundBrief.ts"]);
   });
 });

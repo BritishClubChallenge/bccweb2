@@ -45,6 +45,7 @@ import { getPrivateBlobClient, getPrivateBlockBlobClient, readBlob, withPrivateL
 import { readJson, writePrivateJson } from "./blobJson.js";
 import { HttpError, isNotFound } from "./http.js";
 import { mutatePureTrackEchoes } from "./puretrackStatus.js";
+import { readBriefForLease } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
@@ -236,13 +237,13 @@ export async function mutateRoundRetry<T>(
 
 /** Read the leased round, run `beforeBrief`, then read the leased brief. */
 async function readRoundAndBrief(
+  roundId: string,
   roundBlobPath: string,
-  briefBlobPath: string,
   beforeBrief: (round: Round) => void
 ): Promise<RoundAndBrief> {
   const round = await readJson(getPrivateBlobClient(roundBlobPath), RoundSchema, roundBlobPath);
   beforeBrief(round);
-  const brief = await readJson(getPrivateBlobClient(briefBlobPath), BriefSchema, briefBlobPath);
+  const brief = await readBriefForLease(roundId);
   return { round, brief };
 }
 
@@ -260,7 +261,7 @@ export async function mutateRoundWithBrief<T>(
   const bPath = briefPath(id);
   try {
     return await withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
-      const { round, brief } = await readRoundAndBrief(path, bPath, steps.beforeBrief);
+      const { round, brief } = await readRoundAndBrief(id, path, steps.beforeBrief);
       const result = await steps.mutate({ round, brief });
       await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
       await writePrivateJson(path, RoundSchema, round, roundLeaseId);
@@ -286,7 +287,7 @@ export function mutateRoundWithBriefOrRestore<T>(
   const path = roundPath(id);
   const bPath = briefPath(id);
   return withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
-    const { round, brief } = await readRoundAndBrief(path, bPath, steps.beforeBrief);
+    const { round, brief } = await readRoundAndBrief(id, path, steps.beforeBrief);
     const briefClient = getPrivateBlockBlobClient(bPath);
     const originalBriefBytes = await briefClient.downloadToBuffer();
     const result = await steps.mutate({ round, brief });

@@ -42,9 +42,11 @@ don't re-read the source.
   The rule set lives in the leaf `blobPath.ts` (`assertSafeBlobSegment` /
   `assertSafeBlobPath`, importing only `http.ts`), and `blob.ts` re-exports
   `assertSafeBlobPath` so the accessors and existing importers are unchanged.
-  `roundPaths.ts`'s `roundPath(id)`/`briefPath(id)` validate the id with the same
-  segment predicate when they build the path, so an unsafe round id is rejected
-  at build time with the same `400 INVALID_BLOB_PATH`.
+  `roundPaths.ts`'s builders (`roundPath`, `briefPath`, `briefPdfPath`,
+  `briefImagePath` — id and file each validated — and `briefImagePrefix`) validate
+  every segment with the same predicate when they build the path, so an unsafe id is
+  rejected at build time with the same `400 INVALID_BLOB_PATH`. Every
+  `round-briefs/` literal in the API is built in that leaf.
   The eight documented raw-container seams — `puretrack.ts`, `puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
   listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
@@ -173,6 +175,51 @@ don't re-read the source.
   `null` with one `console.error`; the view still answers 200. `rounds.ts` exposes it to
   `canManageRound` callers only, so the view and the handlers share one predicate; the
   handlers stay authoritative — a stale view still gets the structured 409 on click.
+  The brief read + intact check come from `lib/roundBrief.ts` (`readBriefOrNull`,
+  `isFrozenBriefIntact`), so the tampered-brief behaviour cannot drift from
+  `assertFrozenBriefIntact`.
+
+## roundBrief.ts — the round brief module
+
+- The single owner of the round brief's content rules (#287). The split follows
+  `CONTEXT.md`: the **Round Brief** (content pilots sign) lives here; the **Brief
+  Publication** (`round.brief` pointer + PDF state) is built here by
+  `buildPublication(round, { roundId, briefGeneratedAt, pdfAttemptId })` and managed
+  afterwards by `lib/briefPdf.ts` — `briefPdf` may import this module, never the reverse.
+- Imports must stay acyclic: no `roundRecord`, no `../functions/*`, no
+  `roundTransitions`, and only a TYPE import of `signTofly/resolution.js` (a runtime
+  import would close `briefVersion → roundBrief` into a cycle). `roundPaths.ts` owns every
+  `round-briefs/` path literal; this module delegates to it.
+- Two read primitives. `readBrief(id)` throws (a missing blob stays a storage 404) for the
+  in-lease reads that depend on it (`roundRecord`'s `readRoundAndBrief` via
+  `readBriefForLease(id)` = `readBrief`, and the PDF worker). `readBriefOrNull(id)` maps a
+  storage 404 to `null` and rethrows anything else. `readBriefOrInternalError(id)` is the
+  handler-side variant that answers `500 INTERNAL` on any non-404 read fault — the
+  mapping preserved from before the split, used by `functions/brief.ts` and the
+  brief-complete/lock gates in `functions/roundsMutate.ts`.
+- `writeBrief(id, brief, leaseId?)` is the leased write; `buildInitialBrief(round, times?)`
+  is the pure seed builder (reads the site for `guideUrl`), `createBriefFromRound(round,
+  times?)` adds the create-only CAS write (`ifNoneMatch:"*"`, 409/412 = no-op), and
+  `ensureBriefPlaceholder(id)` create-or-skips the minimal PureTrack placeholder
+  (`1970-01-01` / `Pending` / `teams: []`). `buildBriefTeams(round)` builds the frozen
+  roster (Filled slots that already carry a snapshot).
+- `freezeBrief({ round, brief, teams, ledger, callerUserId, now? })` is SYNCHRONOUS and
+  returns `{ invalidatedSignatureCount }`: it refreshes the derived roster/echoes, sets
+  the hash on first freeze, and on a material change archives the superseded version in
+  `versionHistory` (with `createdBy: callerUserId`), bumps the version and demotes
+  superseded signatures against the NEW version. It performs NO persistence — the
+  brief-complete dryRun passes clones. `mergeBriefForLock(round, existing)` refreshes only
+  the non-material parts of the frozen brief (roster + echoes) and re-imposes every
+  `MATERIAL_BRIEF_FIELDS` field by name so `computeBriefHash(result) === existing.hash`.
+- `BRIEF_REQUIRED_MESSAGE` is the one canonical required-brief detail (the lock's pinned
+  text), used by `requireBriefForFreeze` (brief-complete/lock) and `requireFrozenBrief`
+  (signing, which also rejects a hash mismatch with `BRIEF_HASH_MISMATCH_MESSAGE` —
+  deliberately distinct from the lock's own mismatch detail). `assertFrozenBriefIntact`
+  throws the lock's 409 `BRIEF_HASH_MISMATCH` and emits the
+  `brief.lockHashMismatch` trace with `{ roundId }`; `isFrozenBriefIntact` is its boolean
+  mirror for the round view's gate state.
+- `computeBriefHash` / `diffMaterialFields` / `MATERIAL_BRIEF_FIELDS` live here now;
+  `signTofly/briefVersion.ts` is a one-way re-export of them for existing importers.
 
 ## roundRecord.ts — the round record store
 
@@ -188,14 +235,16 @@ don't re-read the source.
   `setPureTrackStatus`/`commitPureTrackReady`/`mutatePureTrackEchoes` still lease and
   read/write the round themselves through the leaf's paths.
 - `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json`, `briefPath(id)`
-  → `round-briefs/{id}.json`, and `roundsPrefix()` → `rounds/`. Both builders validate
-  the id as one segment via `assertSafeBlobSegment` from `blobPath.ts` before returning
-  the path (an unsafe id throws `HttpError` `400 INVALID_BLOB_PATH` at build time). It
-  imports only `blobPath.ts` (which imports only `http.ts`). The record, `blob.ts` (its
-  `withRoundAndBriefLease`), `puretrackStatus.ts`, `functions/roundsMutate.ts` and
-  `functions/puretrack.ts` import it, so those modules share the builders without a
-  `blob ↔ roundRecord` cycle. **Never import `roundRecord.js` from `blob.ts` or
-  `puretrackStatus.ts`** — the record imports both.
+  → `round-briefs/{id}.json`, `briefPdfPath(id)` → `round-briefs/{id}.pdf`,
+  `briefImagePath(id, file)` → `round-briefs/{id}/{file}`, `briefImagePrefix(id)` →
+  `round-briefs/{id}/`, and `roundsPrefix()` → `rounds/`. Every builder validates its
+  id (and file) as one segment via `assertSafeBlobSegment` from `blobPath.ts` before
+  returning the path (an unsafe id throws `HttpError` `400 INVALID_BLOB_PATH` at build
+  time). It imports only `blobPath.ts` (which imports only `http.ts`). The record,
+  `blob.ts` (its `withRoundAndBriefLease`), `functions/brief.ts`, `functions/roundsMutate.ts`,
+  `functions/puretrack.ts`, `puretrackStatus.ts`, `roundBrief.ts` and `briefPdf.ts` import
+  it, so those modules share the builders without a cycle. **Never import
+  `roundRecord.js` from `blob.ts` or `puretrackStatus.ts`** — the record imports both.
 - The operations:
   - `readRound(id): Promise<Round>` — unleased read; a missing round is the 404 answer.
   - `readRoundOrNull(id): Promise<Round | null>` — the same read for absence-tolerant
@@ -250,6 +299,10 @@ don't re-read the source.
   runs on the leased round BEFORE the brief is read (the executor's status re-check), then
   `mutate({ round, brief })` changes both documents in memory. The record then writes the
   BRIEF before the round, so a crash never leaves the round pointing at an unfrozen brief.
+  The brief read inside `readRoundAndBrief` goes through `roundBrief.ts`'s
+  `readBriefForLease(id)` (the throwing read), so a missing brief stays a storage 404 that
+  `mutateRoundWithBrief` translates to `404 NOT_FOUND` while `mutateRoundWithBriefOrRestore`
+  propagates it to lock's persist-failure answer.
 - `mutateRoundWithBriefOrRestore` captures the brief's raw bytes before the step. If the
   round write fails after the brief write, it restores those bytes byte-exact under the
   brief lease; a failed restore emits `puretrack.crossBlobReconcileRequired` with `roundId`,
@@ -274,17 +327,19 @@ don't re-read the source.
   executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
   from the executor onto `roundRecord.ts`.
 - `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural gate: rows (a)
-  and (c) are zero-allowlist, rows (b), (d) and (e) are exact membership sets that must
-  never grow. It asserts the non-test modules matching the round-path patterns (template,
-  quoted/backticked prefix with or without a static file name, concatenation,
+  and (c) are zero-allowlist, rows (b), (d), (e) and (f) are exact membership sets that
+  must never grow. It asserts the non-test modules matching the round-path patterns
+  (template, quoted/backticked prefix with or without a static file name, concatenation,
   single/double-quoted or dynamic imports, with a self-test that a `rounds/{id}` route
   template does not match), the private round-loader declarations, the literal
   `prefix: "rounds/"` listing, the `roundPaths.js` importers and the `roundsPrefix()`
   consumers each equal a hard-coded set — round-path literals `[]` (owners excluded),
   loaders `["lib/roundTransitions.ts"]`, literal listings `[]` (`prefix: roundsPrefix()`
   is allowed and row (d) accounts for it), leaf importers
-  `["functions/puretrack.ts", "functions/roundsMutate.ts", "lib/blob.ts",
-  "lib/puretrackStatus.ts"]`, prefix consumers `["functions/puretrack.ts"]`. It must
+  `["functions/brief.ts", "functions/puretrack.ts", "functions/roundsMutate.ts",
+  "lib/blob.ts", "lib/briefPdf.ts", "lib/puretrackStatus.ts", "lib/roundBrief.ts"]`,
+  prefix consumers `["functions/puretrack.ts"]`, and row (f) pins the brief-blob read
+  construction (`readJson(... BriefSchema ...)`) to `["lib/roundBrief.ts"]`. It must
   never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
   raw-container round access, which is why rows (d) and (e) pin the leaf's importers
   and its prefix consumer.
@@ -410,7 +465,7 @@ don't re-read the source.
   owns the whole read/clone/lease/write/rollback cycle and does
   its own read, so the one `assertFrom` runs inside its callback. The asymmetry is
   deliberate, not an oversight; it also means a missing round 404s at the pre-read before
-  `ensureBriefExists` could placeholder-create a brief for it.
+  `ensureBriefPlaceholder` (`lib/roundBrief.ts`) could placeholder-create a brief for it.
 - Previews are unleased. Reopen's and brief-complete's `preview` runs on
   `readRoundTranslated(id)`, which wraps the record's `readRound` (an unleased read whose
   missing round is the record's 404) in `translateStorageError`, never inside
@@ -510,8 +565,9 @@ don't re-read the source.
   derive the path from it. All signature `listBlobsFlat` listing stays in this file.
 - `wording.ts` — `getActiveWording`/`getWording(version)`/`addWordingVersion`/`listWordingVersions`;
   missing pointer → `503 WORDING_NOT_SEEDED`.
-- `briefVersion.ts` — `MATERIAL_BRIEF_FIELDS`, `computeBriefHash`, `diffMaterialFields`
-  (non-material edits don't change the hash).
+- `briefVersion.ts` — a one-way re-export of `MATERIAL_BRIEF_FIELDS`, `computeBriefHash`
+  and `diffMaterialFields` from `../roundBrief.js` (the implementations and the brief's
+  content rules live there); non-material edits don't change the hash.
 - `resolution.ts` — single owner of the sign-to-fly rule. `signatureLedgerView(signatures)`
   returns a `SignatureLedgerView` (`hasSignedAnyVersion(occupancy)`,
   `resolveAgainst(brief)`); `resolveAgainst` returns a `SignToFlyResolution` (`briefVersion`,
@@ -524,7 +580,8 @@ don't re-read the source.
   gate state (`roundGateState.ts`, `unsignedSlots` only). Two
   loaders: `readRoundSignatureLedger(roundId)` (round-wide) and
   `readOccupancySignatureLedger(...)` (occupancy-scoped). Neither lists blobs itself.
-- `reflect.ts` — `reflectRoundSignToFly(roundId)` runs through `mutateRoundRetry`, reads the ledger inside
+- `reflect.ts` — `reflectRoundSignToFly(roundId)` runs through `mutateRoundRetry`, reads the brief through
+  `roundBrief.ts`'s `readBriefOrNull`, reads the ledger inside
   the lease and applies `resolveAgainst(brief).applyTo(round)`; it **early-returns unless the
   round is `BriefComplete`** and writes only when a flag actually changed (`commit` on the
   step's result). `lockRound` runs the same resolution itself before the round

@@ -16,13 +16,12 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import type { RoundBrief } from "@bccweb/types";
-import { BriefSchema, BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
+import { BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
   withRoundAndBriefLease,
 } from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { canViewRoundDetail, assertCanManageRound } from "../lib/roundAuth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
@@ -30,7 +29,12 @@ import { readRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
-import { buildInitialBrief } from "./roundsMutate.js";
+import { createBriefFromRound, readBriefOrInternalError, writeBrief } from "../lib/roundBrief.js";
+import {
+  briefImagePath,
+  briefImagePrefix,
+  briefPdfPath,
+} from "../lib/roundPaths.js";
 import type { CallerIdentity, Round } from "@bccweb/types";
 
 function contentTypeForPath(path: string): string {
@@ -61,16 +65,6 @@ function matchesMagicBytes(fileType: string, buffer: Buffer): boolean {
   return false;
 }
 
-async function readBrief(id: string): Promise<RoundBrief | null> {
-  const path = `round-briefs/${id}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), BriefSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) return null;
-    throw new HttpError(500, "INTERNAL");
-  }
-}
-
 async function assertCanViewRound(
   caller: CallerIdentity,
   id: string,
@@ -96,7 +90,7 @@ async function getRoundBrief(
 
   await assertCanViewRound(caller, id);
 
-  const brief = await readBrief(id);
+  const brief = await readBriefOrInternalError(id);
   if (!brief) {
     return {
       status: 404,
@@ -133,7 +127,7 @@ async function getRoundBriefPdf(
   }
 
   // Non-JSON pdf binary: use BlobClient.download() not readBlob/readJson (see "PREFER readJson" doc in lib/blob.ts).
-  const blobClient = getPrivateBlobClient(`round-briefs/${id}.pdf`);
+  const blobClient = getPrivateBlobClient(briefPdfPath(id));
 
   let downloadRes: Awaited<ReturnType<typeof blobClient.download>>;
   try {
@@ -192,13 +186,13 @@ async function getRoundBriefImage(
 
   await assertCanViewRound(caller, id);
 
-  const brief = await readBrief(id);
+  const brief = await readBriefOrInternalError(id);
   if (!brief) {
     return { status: 404, jsonBody: { error: "Round brief not found." } };
   }
 
   const imagePath = brief.imagePaths?.[imageNumber - 1];
-  if (!imagePath || !imagePath.startsWith(`round-briefs/${id}/`)) {
+  if (!imagePath || !imagePath.startsWith(briefImagePrefix(id))) {
     return { status: 404, jsonBody: { error: "Brief image not found." } };
   }
 
@@ -294,20 +288,12 @@ async function updateRoundBrief(
   // Lazy-create: you cannot lease a missing blob, so create-or-skip the brief
   // (ifNoneMatch:"*" — 409/412 = a concurrent create won, treat as no-op)
   // BEFORE acquiring the cross-blob lease.
-  if (!(await readBrief(id))) {
-    const seed = await buildInitialBrief(round, {
+  if (!(await readBriefOrInternalError(id))) {
+    await createBriefFromRound(round, {
       briefingTime: edits["briefingTime"] as string | undefined,
       checkInByTime: edits["checkInByTime"] as string | undefined,
       landByTime: edits["landByTime"] as string | undefined,
     });
-    try {
-      await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, seed, undefined, {
-        ifNoneMatch: "*",
-      });
-    } catch (e: unknown) {
-      const sc = (e as { statusCode?: number }).statusCode;
-      if (sc !== 409 && sc !== 412) throw e;
-    }
   }
 
   const merged = await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
@@ -320,7 +306,7 @@ async function updateRoundBrief(
       );
     }
 
-    const existing = await readBrief(id);
+    const existing = await readBriefOrInternalError(id);
     if (!existing) throw new HttpError(404, "NOT_FOUND", "Brief not found");
 
     const next = { ...existing } as Record<string, unknown>;
@@ -330,7 +316,7 @@ async function updateRoundBrief(
       }
     }
 
-    await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, next as unknown as RoundBrief, briefLeaseId);
+    await writeBrief(id, next as unknown as RoundBrief, briefLeaseId);
     return next as unknown as RoundBrief;
   });
 
@@ -359,7 +345,7 @@ async function regenerateRoundBriefPdf(
     throw new HttpError(409, "PDF_NOT_LOCKED", "Round is not locked");
   }
 
-  if (!(await readBrief(id))) {
+  if (!(await readBriefOrInternalError(id))) {
     throw new HttpError(409, "BRIEF_NOT_FOUND", "Round brief does not exist");
   }
 
@@ -391,21 +377,6 @@ async function regenerateRoundBriefPdf(
 }
 
 // ─── POST /api/rounds/{id}/brief/images ───────────────────────────────────────
-
-// CAS create-only so withRoundAndBriefLease has a blob to lease; a concurrent
-// first-upload that already created it 409/412s, swallowed as a no-op (R3).
-async function ensureBriefExists(id: string, round: Round): Promise<void> {
-  if (await readBrief(id)) return;
-  const seed = await buildInitialBrief(round);
-  try {
-    await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, seed, undefined, {
-      ifNoneMatch: "*",
-    });
-  } catch (e: unknown) {
-    const sc = (e as { statusCode?: number }).statusCode;
-    if (sc !== 409 && sc !== 412) throw e;
-  }
-}
 
 async function uploadBriefImage(
   req: HttpRequest,
@@ -448,7 +419,7 @@ async function uploadBriefImage(
   const ext = file.type === "image/png" ? "png" : "jpg";
 
   // Early freeze guard (F4): mirror the under-lease B3 re-check on the already-
-  // read unleased status BEFORE ensureBriefExists, so a frozen/locked round
+  // read unleased status BEFORE the lazy-create, so a frozen/locked round
   // never gains a side-effect brief blob. The under-lease gate below remains
   // authoritative for the freeze-race — this only fails fast pre-create.
   if (round.status !== "Proposed" && round.status !== "Confirmed") {
@@ -459,7 +430,9 @@ async function uploadBriefImage(
     );
   }
 
-  await ensureBriefExists(id, round);
+  // CAS create-only so withRoundAndBriefLease has a blob to lease; a concurrent
+  // first-upload that already created it 409/412s, swallowed as a no-op (R3).
+  if (!(await readBriefOrInternalError(id))) await createBriefFromRound(round);
 
   const savedPath = await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
     // B3: re-read the round status UNDER the round lease and reject any frozen /
@@ -474,7 +447,7 @@ async function uploadBriefImage(
       );
     }
 
-    const existing = await readBrief(id);
+    const existing = await readBriefOrInternalError(id);
     if (!existing) throw new HttpError(404, "NOT_FOUND", "Brief not found");
     if ((existing.imagePaths?.length || 0) >= 10) {
       throw new HttpError(400, "TOO_MANY_IMAGES", "A brief may hold at most 10 images.");
@@ -482,14 +455,14 @@ async function uploadBriefImage(
 
     // crypto UUID name — NEVER reuse an index. A delete+reupload must yield a
     // fresh path (no stale-blob collision) and register as a material change.
-    const imagePath = `round-briefs/${id}/${randomUUID()}.${ext}`;
+    const imagePath = briefImagePath(id, `${randomUUID()}.${ext}`);
     await getPrivateBlockBlobClient(imagePath).upload(buffer, buffer.length, {
       blobHTTPHeaders: { blobContentType: file.type },
     });
 
     existing.imagePaths = existing.imagePaths || [];
     existing.imagePaths.push(imagePath);
-    await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, existing, briefLeaseId);
+    await writeBrief(id, existing, briefLeaseId);
     return imagePath;
   });
 
@@ -520,7 +493,7 @@ async function deleteBriefImage(
   await mutationRateLimit(req, caller, "deleteBriefImage", "standard");
 
   // No lazy-create on delete; a missing brief is a 404 and also can't be leased.
-  if (!(await readBrief(id))) {
+  if (!(await readBriefOrInternalError(id))) {
     throw new HttpError(404, "NOT_FOUND", "Image not found");
   }
 
@@ -536,14 +509,14 @@ async function deleteBriefImage(
       );
     }
 
-    const existing = await readBrief(id);
+    const existing = await readBriefOrInternalError(id);
     if (!existing || !existing.imagePaths || !existing.imagePaths[n - 1]) {
       throw new HttpError(404, "NOT_FOUND", "Image not found");
     }
 
     const imagePath = existing.imagePaths[n - 1];
     existing.imagePaths.splice(n - 1, 1);
-    await writePrivateJson(`round-briefs/${id}.json`, BriefSchema, existing, briefLeaseId);
+    await writeBrief(id, existing, briefLeaseId);
 
     await getPrivateBlockBlobClient(imagePath).deleteIfExists();
   });

@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
-import { BriefSchema } from "@bccweb/schemas";
 
-import { getPrivateBlobClient } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
 import {
   commitBriefPdfReady,
   sendBriefIfConfigured,
@@ -12,6 +9,7 @@ import {
 } from "../lib/briefPdf.js";
 import { generateBriefPdf } from "../lib/pdf.js";
 import { BriefPdfJobSchema } from "../lib/queue.js";
+import { readBrief } from "../lib/roundBrief.js";
 import { readRound } from "../lib/roundRecord.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
@@ -50,8 +48,9 @@ export async function handleBriefPdfJob(
   });
 
   try {
-    const briefPath = `round-briefs/${roundId}.json`;
-    const brief = await readJson(getPrivateBlobClient(briefPath), BriefSchema, briefPath);
+    // A missing brief must still throw here so the retry/final-failure path
+    // below sees the same failure (P4): use the throwing read, not `OrNull`.
+    const brief = await readBrief(roundId);
     const buf = await generateBriefPdf(brief);
     const { committed } = await commitBriefPdfReady(roundId, buf, {
       expectAttemptId: pdfAttemptId,
