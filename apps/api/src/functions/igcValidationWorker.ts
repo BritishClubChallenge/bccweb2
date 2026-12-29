@@ -4,12 +4,8 @@ import { app, type InvocationContext } from "@azure/functions";
 import { ConfigSchema, IgcValidationJobSchema, RoundSchema } from "@bccweb/schemas";
 import type { Flight, FlightValidation, IgcValidationJob, Round } from "@bccweb/types";
 
-import {
-  getPrivateBlobClient,
-  readBlob,
-  withPrivateLeaseRenewing,
-} from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
+import { getPrivateBlobClient } from "../lib/blob.js";
+import { readJson } from "../lib/blobJson.js";
 import { validateIgcSignature } from "../lib/faiVali.js";
 import { findSlot, streamToBuffer } from "../lib/flightHelpers.js";
 import { isNotFound } from "../lib/http.js";
@@ -27,7 +23,7 @@ import {
   writeValidationResult,
 } from "../lib/igcValidationJob.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRoundRenewingRaw, readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
@@ -38,10 +34,27 @@ type ApplyResult =
   | { readonly kind: "committed"; readonly round: Round }
   | { readonly kind: "stale" };
 
+type PoisonOutcome =
+  | { readonly kind: "stale" }
+  | { readonly kind: "unchanged"; readonly failed: boolean; readonly round: Round }
+  | { readonly kind: "committed"; readonly failed: true; readonly round: Round };
+
 type ResolveResult =
   | { readonly kind: "result"; readonly validation: FlightValidation }
   | { readonly kind: "stale" }
   | { readonly kind: "retryScheduled" };
+
+/**
+ * Replace `target`'s contents with `source` in place. Both record steps below
+ * read the round raw and parse it separately, so a legacy top-level key that
+ * `RoundSchema.parse` stripped would otherwise survive into the record's write:
+ * `writePrivateJson` only strips in `enforce` mode, and observe is the default.
+ */
+function replaceRoundContents(target: Round, source: Round): void {
+  const record = target as unknown as Record<string, unknown>;
+  for (const key of Object.keys(record)) delete record[key];
+  Object.assign(record, source);
+}
 
 function parseJob(message: unknown): IgcValidationJob | null {
   let raw: unknown;
@@ -150,36 +163,40 @@ async function resolveValidationResult(
 }
 
 async function applyValidationResult(
-  path: string,
   job: IgcValidationJob,
   result: FlightValidation,
 ): Promise<ApplyResult> {
   let committed: Round | null = null;
   try {
-    await withPrivateLeaseRenewing(path, async (leaseId) => {
-      const round = RoundSchema.parse(await readBlob(getPrivateBlobClient(path)));
-      const flight = matchingFlight(round, job);
-      if (flight === null || flight.isManualLog === true) return;
-      if (flight.validation?.faiStatus === "WORKER_FAILED") return;
-      const leased = flight.validation ?? {};
-      const alreadyTerminal = leased.validationAttemptId === job.validationAttemptId
-        && leased.signature !== undefined
-        && leased.signature !== "pending";
-      flight.validation = {
-        ...leased,
-        signature: result.signature,
-        faiStatus: result.faiStatus,
-        faiServer: result.faiServer,
-        faiMsg: result.faiMsg,
-        validationAttemptId: job.validationAttemptId,
-        checkedAt: alreadyTerminal ? leased.checkedAt : new Date().toISOString(),
-      };
-      const config = await loadConfig();
-      const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
-      scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-      await writePrivateJson(path, RoundSchema, scored, leaseId);
-      committed = scored;
-    });
+    const mutation = await mutateRoundRenewingRaw(
+      job.roundId,
+      async (raw) => {
+        const round = RoundSchema.parse(raw);
+        const flight = matchingFlight(round, job);
+        if (flight === null || flight.isManualLog === true) return { applied: false };
+        if (flight.validation?.faiStatus === "WORKER_FAILED") return { applied: false };
+        const leased = flight.validation ?? {};
+        const alreadyTerminal = leased.validationAttemptId === job.validationAttemptId
+          && leased.signature !== undefined
+          && leased.signature !== "pending";
+        flight.validation = {
+          ...leased,
+          signature: result.signature,
+          faiStatus: result.faiStatus,
+          faiServer: result.faiServer,
+          faiMsg: result.faiMsg,
+          validationAttemptId: job.validationAttemptId,
+          checkedAt: alreadyTerminal ? leased.checkedAt : new Date().toISOString(),
+        };
+        const config = await loadConfig();
+        const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
+        scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
+        replaceRoundContents(raw, scored);
+        return { applied: true };
+      },
+      { commit: (stepResult) => stepResult.applied },
+    );
+    if (mutation.result.applied) committed = mutation.round;
   } catch (error: unknown) {
     if (!isNotFound(error)) throw error;
   }
@@ -198,7 +215,6 @@ export async function igcValidationWorker(
     context.warn("[igcValidationWorker] malformed IGC validation message");
     return;
   }
-  const path = `rounds/${job.roundId}.json`;
   const flight = matchingFlight(await readRound(job.roundId), job);
   if (flight === null || flight.isManualLog === true) {
     await deleteValidationResult(job.validationAttemptId);
@@ -210,7 +226,7 @@ export async function igcValidationWorker(
     await deleteValidationResult(job.validationAttemptId);
     return;
   }
-  const applied = await applyValidationResult(path, job, resolved.validation);
+  const applied = await applyValidationResult(job, resolved.validation);
   if (applied.kind === "stale") {
     await deleteValidationResult(job.validationAttemptId);
     return;
@@ -235,10 +251,9 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
     });
     return;
   }
-  const path = `rounds/${job.roundId}.json`;
   const durableResult = await readValidationResult(job.validationAttemptId);
   if (durableResult !== null) {
-    const applied = await applyValidationResult(path, job, durableResult);
+    const applied = await applyValidationResult(job, durableResult);
     if (applied.kind === "stale") {
       await deleteValidationResult(job.validationAttemptId);
     } else if (applied.round.status === "Complete") {
@@ -258,29 +273,42 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
     });
     return;
   }
-  let poisonResult: { readonly round: Round; readonly failed: boolean } | null;
+  let poisonResult: { readonly round: Round; readonly failed: boolean } | null = null;
   try {
-    poisonResult = await withPrivateLeaseRenewing(path, async (leaseId) => {
-      const round = RoundSchema.parse(await readBlob(getPrivateBlobClient(path)));
-      const flight = matchingFlight(round, job);
-      if (flight === null || flight.isManualLog === true) return null;
-      if (flight.validation?.faiStatus === "WORKER_FAILED") {
-        return { round, failed: true };
-      }
-      if (flight.validation?.signature !== "pending") {
-        return { round, failed: false };
-      }
-      flight.validation = {
-        ...flight.validation,
-        signature: "unverified",
-        faiStatus: "WORKER_FAILED",
-      };
-      const config = await loadConfig();
-      const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
-      scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-      await writePrivateJson(path, RoundSchema, scored, leaseId);
-      return { round: scored, failed: true };
-    });
+    const mutation = await mutateRoundRenewingRaw<PoisonOutcome>(
+      job.roundId,
+      async (raw) => {
+        const round = RoundSchema.parse(raw);
+        const flight = matchingFlight(round, job);
+        if (flight === null || flight.isManualLog === true) {
+          return { kind: "stale" };
+        }
+        if (flight.validation?.faiStatus === "WORKER_FAILED") {
+          return { kind: "unchanged", failed: true, round };
+        }
+        if (flight.validation?.signature !== "pending") {
+          return { kind: "unchanged", failed: false, round };
+        }
+        flight.validation = {
+          ...flight.validation,
+          signature: "unverified",
+          faiStatus: "WORKER_FAILED",
+        };
+        const config = await loadConfig();
+        const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
+        scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
+        replaceRoundContents(raw, scored);
+        return { kind: "committed", failed: true, round: scored };
+      },
+      { commit: (outcome) => outcome.kind === "committed" },
+    );
+    // Publish the parsed round for every non-stale outcome: an unchanged
+    // round is never written, so `mutation.round` would still be the raw blob
+    // (in observe mode a schema default such as an omitted `date` would be
+    // missing from the index summary).
+    poisonResult = mutation.result.kind === "stale"
+      ? null
+      : { round: mutation.result.round, failed: mutation.result.failed };
   } catch (error: unknown) {
     if (!isNotFound(error)) throw error;
     await deleteValidationResult(job.validationAttemptId);

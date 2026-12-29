@@ -14,8 +14,8 @@
  *
  * NOTE: `FlightSchema` (packages/schemas/src/round.ts) now carries the IGC fields
  * (`igcPath`, `sanityFlags`, `scoredAt`, `scoredByVersion`), so `readJson(RoundSchema)`
- * PRESERVES `igcPath` on read. We nonetheless read the round blob raw (`readBlob`)
- * inside the lease as a deliberate defensive choice for this lease-guarded
+ * PRESERVES `igcPath` on read. We nonetheless read the round raw inside the lease
+ * (`mutateRoundRenewingRaw`) as a deliberate defensive choice for this lease-guarded
  * read-modify-write — belt-and-suspenders that avoids any schema-healing side
  * effects mid-transaction — then write it back via `writePrivateJson`.
  */
@@ -27,20 +27,13 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { randomUUID } from "node:crypto";
-import type { Flight, Round } from "@bccweb/types";
-import { RoundSchema } from "@bccweb/schemas";
-import {
-  getPrivateBlobClient,
-  getPrivateBlockBlobClient,
-  readBlob,
-  withPrivateLeaseRenewing,
-} from "../lib/blob.js";
-import { writePrivateJson } from "../lib/blobJson.js";
+import type { Flight } from "@bccweb/types";
+import { getPrivateBlockBlobClient } from "../lib/blob.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { findSlot } from "../lib/flightHelpers.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRoundRenewingRaw, readRound } from "../lib/roundRecord.js";
 
 const MAX_DISTANCE_KM = 10000;
 
@@ -65,7 +58,6 @@ async function recordManualFlight(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const path = `rounds/${roundId}.json`;
   const round = await readRound(roundId);
 
   const slot = findSlot(round, teamId, place);
@@ -145,12 +137,10 @@ async function recordManualFlight(
   let oldIgcPath: string | undefined;
   let savedFlight: Flight | undefined;
 
-  await withPrivateLeaseRenewing(path, async (leaseId) => {
-    // Raw read (NOT readJson): `FlightSchema` now includes `igcPath`, so a schema
-    // read would preserve it — the raw read is retained as a deliberate defensive
-    // choice for this lease-guarded read-modify-write (belt-and-suspenders, avoids
-    // any schema-healing side effects mid-transaction).
-    const current = (await readBlob(getPrivateBlobClient(path))) as Round;
+  // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this mutation is synchronous in memory.
+  await mutateRoundRenewingRaw(roundId, async (current) => {
+    // Raw-read semantics come from `mutateRoundRenewingRaw` (see the file header):
+    // the lease-guarded read-modify-write must not schema-heal mid-transaction.
     const target = findSlot(current, teamId, place);
     if (!target) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");
 
@@ -174,8 +164,6 @@ async function recordManualFlight(
     };
     target.flight = flight;
     savedFlight = flight;
-
-    await writePrivateJson(path, RoundSchema, current, leaseId);
   });
 
   // Supersede: delete the superseded IGC track outside the lease. Only when the

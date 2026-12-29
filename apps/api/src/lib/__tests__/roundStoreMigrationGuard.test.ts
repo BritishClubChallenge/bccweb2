@@ -56,16 +56,7 @@ describe("round store migration guard (issue #283)", () => {
     // batch E.
     expect(filesMatching(/`rounds\/\$\{/)).toEqual([
       "functions/brief.ts",
-      "functions/flights.ts",
-      "functions/igc.ts",
-      "functions/igcValidationWorker.ts",
-      "functions/manualFlight.ts",
-      "functions/rescoreRound.ts",
-      "functions/roundRegistration.ts",
-      "functions/roundUnregistration.ts",
       "functions/roundsMutate.ts",
-      "functions/teams.ts",
-      "functions/teamsCaptain.ts",
       "lib/blob.ts",
       "lib/puretrackStatus.ts",
       "lib/signTofly/reflect.ts",
