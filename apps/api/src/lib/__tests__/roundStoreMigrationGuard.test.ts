@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MPL-2.0
 /**
  * Structural gate for the round store: the round record (`lib/roundRecord.ts`)
- * and its path leaf (`lib/roundPaths.ts`) own round storage access. Rows (a)
- * and (c) are zero-allowlist properties (the owner pair is excluded): no
+ * and its path leaf (`lib/roundPaths.ts`) own round storage access, and the
+ * round brief module (`lib/roundBrief.ts`) owns the brief blob's reads. Rows
+ * (a) and (c) are zero-allowlist properties (the owner pair is excluded): no
  * non-owner module builds a round path or lists with a literal round prefix.
- * Rows (b), (d) and (e) are exact membership sets (one loader, the four leaf
- * importers, the one prefix consumer) that must never grow, so a non-owner module that reaches round
- * storage directly fails the build. Set equality (not `toContain`) keeps the
- * gate exact and makes any intentional ownership change a deliberate edit here.
+ * Rows (b), (d), (e) and (f) are exact membership sets (one loader, the leaf's
+ * importers, the one prefix consumer, the one brief reader) that must never
+ * grow, so a non-owner module that reaches round storage directly fails the
+ * build. Set equality (not `toContain`) keeps the gate exact and makes any
+ * intentional ownership change a deliberate edit here.
  *
  * Known limit: these rows cannot catch a fully obfuscated path
  * (`["rounds", id + ".json"].join("/")`) or a new raw-container round access;
@@ -126,10 +128,13 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     // itself is an OWNER and excluded). Set equality: the set must never grow.
     // Single-quoted, backticked and dynamic imports (`./roundPaths.js`) count too.
     expect(filesMatching(/["'`][^"'`]*roundPaths\.js["'`]/)).toEqual([
+      "functions/brief.ts",
       "functions/puretrack.ts",
       "functions/roundsMutate.ts",
       "lib/blob.ts",
+      "lib/briefPdf.ts",
       "lib/puretrackStatus.ts",
+      "lib/roundBrief.ts",
     ]);
   });
 
@@ -141,5 +146,15 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     expect(filesMatching(/roundsPrefix\b/)).toEqual([
       "functions/puretrack.ts",
     ]);
+  });
+
+  it("(f) brief-blob reads are owned by lib/roundBrief.ts", () => {
+    // Every round-brief read funnels through the brief module's two read
+    // primitives; a `readJson` of a BriefSchema blob anywhere else is a new
+    // brief read that bypassed it. The pattern allows one level of nested call
+    // in the client argument (`getPrivateBlobClient(path)`) and any newline.
+    expect(
+      filesMatching(/readJson\((?:[^()]|\([^()]*\))*BriefSchema/),
+    ).toEqual(["lib/roundBrief.ts"]);
   });
 });

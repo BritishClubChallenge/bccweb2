@@ -36,20 +36,24 @@ Five queue-trigger modules (see the architecture doc for the flows they drive):
 
 Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob`, `blobJson`, `blobPath`,
 `auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
-`rateLimit`, `recompute`, `roundGates`, `roundRecord`, `roundPaths`, `roundTransitions`,
-`puretrack`, `teamCaptain`, `briefPdf`, `queue`, `telemetry` + `telemetryRedactor`,
-`signTofly/*`.
+`rateLimit`, `recompute`, `roundGates`, `roundBrief`, `roundRecord`, `roundPaths`,
+`roundTransitions`, `puretrack`, `teamCaptain`, `briefPdf`, `queue`, `telemetry` +
+`telemetryRedactor`, `signTofly/*`.
 
 Round blob access is owned by `lib/roundRecord.ts` with its path leaf `lib/roundPaths.ts`:
 no other non-test module builds a `rounds/{id}.json` path or a literal `rounds/` prefix.
-The builders validate the id at build time via `lib/blobPath.ts` (`assertSafeBlobSegment`,
+The round brief's content rules (reads, seed, freeze/version/hash, material invalidation,
+the `round.brief` publication pointer) are owned by `lib/roundBrief.ts`; every
+`round-briefs/` path is built in the leaf. Both modules' path builders validate the id
+(and brief image file) at build time via `lib/blobPath.ts` (`assertSafeBlobSegment`,
 importing only `http.ts`), so an unsafe id throws `400 INVALID_BLOB_PATH` where the path
 is built. The structural gate `src/lib/__tests__/roundStoreMigrationGuard.test.ts` pins
 zero round-path literal owners and zero literal prefix listings, the private round loaders
-(`lib/roundTransitions.ts`), and the exact `roundPaths.js` importer set
-(`functions/puretrack.ts`, `functions/roundsMutate.ts`, `lib/blob.ts`,
-`lib/puretrackStatus.ts`) — the last still leases and reads/writes the round itself
-through the leaf's paths. #283 unified missing-round handling at the migrated
+(`lib/roundTransitions.ts`), the exact `roundPaths.js` importer set (`functions/brief.ts`,
+`functions/puretrack.ts`, `functions/roundsMutate.ts`, `lib/blob.ts`, `lib/briefPdf.ts`,
+`lib/puretrackStatus.ts`, `lib/roundBrief.ts`) — `lib/puretrackStatus.ts` still leases
+and reads/writes the round itself through the leaf's paths — and the single brief-blob
+reader (`lib/roundBrief.ts`). #283 unified missing-round handling at the migrated
 seams to `404 NOT_FOUND` (`"Round not found"`), produced by the record; read sites detect
 it with the shared `isNotFound(err)` predicate from `lib/http.ts`.
 
