@@ -39,10 +39,18 @@ don't re-read the source.
   every USER-INPUT-DERIVED path. Rules: non-empty path; every `/`-segment matches
   `^[A-Za-z0-9._-]+$`; rejected outright: backslash, control chars (U+0000–U+001F,
   U+007F), empty/`.`/`..` segments. Throws `HttpError` `400 INVALID_BLOB_PATH`.
+  The rule set lives in the leaf `blobPath.ts` (`assertSafeBlobSegment` /
+  `assertSafeBlobPath`, importing only `http.ts`), and `blob.ts` re-exports
+  `assertSafeBlobPath` so the accessors and existing importers are unchanged.
+  `roundPaths.ts`'s `roundPath(id)`/`briefPath(id)` validate the id with the same
+  segment predicate when they build the path, so an unsafe round id is rejected
+  at build time with the same `400 INVALID_BLOB_PATH`.
   The eight documented raw-container seams — `puretrack.ts`, `puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
   listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
-  interpolates user input into a path.
+  interpolates user input into a path. None of them may acquire a round path: the round
+  family is reached only through the `roundPaths.ts` leaf, which validates each id when
+  it builds the path.
 - `readBlob(client)` raw JSON parse (missing → Azure 404). `writeBlob(path,data,leaseId?,{ifNoneMatch?})`.
 - `writePrivateBlob(path,data,leaseId?,{ifNoneMatch?})` — `ifNoneMatch:"*"` = create-only.
 - `ensureJsonIndexBlob` / `ensurePrivateJsonIndexBlob(path,seed)` — create-only seed (409/412 = no-op).
@@ -172,17 +180,22 @@ don't re-read the source.
   each operation takes, the lock brief rollback and its telemetry, and per-operation
   missing-round semantics. #283 migrated every remaining round **path literal** and every
   read/lease **call site outside `lib/puretrackStatus.ts`** onto it (HTTP handlers, queue
-  workers, brief endpoints, the reflect helper). The residuals recorded for #284 are: the
-  round CREATE write in `functions/roundsMutate.ts` (#288 owns create-before-lease),
-  `functions/puretrack.ts`'s `listBlobsFlat({ prefix: "rounds/" })` listing, and
-  `lib/puretrackStatus.ts`, whose `setPureTrackStatus`/`commitPureTrackReady`/
-  `mutatePureTrackEchoes` still lease and read/write the round themselves (their paths now
-  come from the `roundPaths.ts` leaf).
-- `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json` and `briefPath(id)`
-  → `round-briefs/{id}.json`, importing nothing. The record, `blob.ts` (its
-  `withRoundAndBriefLease`) and `puretrackStatus.ts` import it, so those two modules share
-  the builders without a `blob ↔ roundRecord` cycle. **Never import `roundRecord.js` from
-  `blob.ts` or `puretrackStatus.ts`** — the record imports both.
+  workers, brief endpoints, the reflect helper). #284 routed the last two residuals: the
+  round CREATE write in `functions/roundsMutate.ts` now writes `roundPath(id)` (#288 still
+  owns create-before-lease), and `functions/puretrack.ts` lists with `roundsPrefix()`
+  (its per-round reads and the scan itself still use the raw container client — a tracked
+  follow-up). `lib/puretrackStatus.ts` remains the justified residual, whose
+  `setPureTrackStatus`/`commitPureTrackReady`/`mutatePureTrackEchoes` still lease and
+  read/write the round themselves through the leaf's paths.
+- `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json`, `briefPath(id)`
+  → `round-briefs/{id}.json`, and `roundsPrefix()` → `rounds/`. Both builders validate
+  the id as one segment via `assertSafeBlobSegment` from `blobPath.ts` before returning
+  the path (an unsafe id throws `HttpError` `400 INVALID_BLOB_PATH` at build time). It
+  imports only `blobPath.ts` (which imports only `http.ts`). The record, `blob.ts` (its
+  `withRoundAndBriefLease`), `puretrackStatus.ts`, `functions/roundsMutate.ts` and
+  `functions/puretrack.ts` import it, so those modules share the builders without a
+  `blob ↔ roundRecord` cycle. **Never import `roundRecord.js` from `blob.ts` or
+  `puretrackStatus.ts`** — the record imports both.
 - The operations:
   - `readRound(id): Promise<Round>` — unleased read; a missing round is the 404 answer.
   - `readRoundOrNull(id): Promise<Round | null>` — the same read for absence-tolerant
@@ -260,12 +273,21 @@ don't re-read the source.
   `round-briefs/` path templates; n2 says the record never contains the substring naming the
   executor module. k4 (one reconcile event) and m4 (one renewing-lease call) were re-homed
   from the executor onto `roundRecord.ts`.
-- `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural guard: it asserts
-  the non-test modules matching `` `rounds/${ ``, the private round-loader declarations, the
-  `prefix: "rounds/"` listing and the `roundPaths.js` importers each equal a hard-coded
-  allowlist — round path `["functions/roundsMutate.ts"]`, loaders
-  `["lib/roundTransitions.ts"]`, listing `["functions/puretrack.ts"]`, leaf importers
-  `["lib/blob.ts", "lib/puretrackStatus.ts"]`. It must never grow.
+- `src/lib/__tests__/roundStoreMigrationGuard.test.ts` is the structural gate: rows (a)
+  and (c) are zero-allowlist, rows (b), (d) and (e) are exact membership sets that must
+  never grow. It asserts the non-test modules matching the round-path patterns (template,
+  quoted/backticked prefix with or without a static file name, concatenation,
+  single/double-quoted or dynamic imports, with a self-test that a `rounds/{id}` route
+  template does not match), the private round-loader declarations, the literal
+  `prefix: "rounds/"` listing, the `roundPaths.js` importers and the `roundsPrefix()`
+  consumers each equal a hard-coded set — round-path literals `[]` (owners excluded),
+  loaders `["lib/roundTransitions.ts"]`, literal listings `[]` (`prefix: roundsPrefix()`
+  is allowed and row (d) accounts for it), leaf importers
+  `["functions/puretrack.ts", "functions/roundsMutate.ts", "lib/blob.ts",
+  "lib/puretrackStatus.ts"]`, prefix consumers `["functions/puretrack.ts"]`. It must
+  never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
+  raw-container round access, which is why rows (d) and (e) pin the leaf's importers
+  and its prefix consumer.
 
 ## roundTransitions.ts — the round write table and executor
 

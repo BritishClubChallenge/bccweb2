@@ -34,19 +34,22 @@ Five queue-trigger modules (see the architecture doc for the flows they drive):
   signature checks, then re-scores the matching flight attempt with durable replay
   protection; poison handling marks matching pending attempts as worker-failed.
 
-Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob`, `blobJson`, `auth` +
-`authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
+Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob`, `blobJson`, `blobPath`,
+`auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
 `rateLimit`, `recompute`, `roundGates`, `roundRecord`, `roundPaths`, `roundTransitions`,
 `puretrack`, `teamCaptain`, `briefPdf`, `queue`, `telemetry` + `telemetryRedactor`,
 `signTofly/*`.
 
 Round blob access is owned by `lib/roundRecord.ts` with its path leaf `lib/roundPaths.ts`:
-no other non-test module builds a `rounds/{id}.json` path except the justified round create
-write. The structural guard `src/lib/__tests__/roundStoreMigrationGuard.test.ts` pins three
-allowlists — round-path literal (`functions/roundsMutate.ts` create write), private round
-loaders (`lib/roundTransitions.ts`), and the `prefix: "rounds/"` listing
-(`functions/puretrack.ts`) — plus the residual `lib/puretrackStatus.ts`, which still leases
-and reads/writes the round itself. #283 unified missing-round handling at the migrated
+no other non-test module builds a `rounds/{id}.json` path or a literal `rounds/` prefix.
+The builders validate the id at build time via `lib/blobPath.ts` (`assertSafeBlobSegment`,
+importing only `http.ts`), so an unsafe id throws `400 INVALID_BLOB_PATH` where the path
+is built. The structural gate `src/lib/__tests__/roundStoreMigrationGuard.test.ts` pins
+zero round-path literal owners and zero literal prefix listings, the private round loaders
+(`lib/roundTransitions.ts`), and the exact `roundPaths.js` importer set
+(`functions/puretrack.ts`, `functions/roundsMutate.ts`, `lib/blob.ts`,
+`lib/puretrackStatus.ts`) — the last still leases and reads/writes the round itself
+through the leaf's paths. #283 unified missing-round handling at the migrated
 seams to `404 NOT_FOUND` (`"Round not found"`), produced by the record; read sites detect
 it with the shared `isNotFound(err)` predicate from `lib/http.ts`.
 

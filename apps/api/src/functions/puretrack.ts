@@ -43,6 +43,7 @@ import {
   releasePureTrackGuard,
 } from "../lib/puretrackGuard.js";
 import { isCoord } from "../lib/roundAuth.js";
+import { roundsPrefix } from "../lib/roundPaths.js";
 import { readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
@@ -127,7 +128,7 @@ async function listPureTrackRecordRefs(ids: ReadonlySet<number>): Promise<PureTr
 async function listRoundsWithPureTrackEchoes(ids: ReadonlySet<number>): Promise<string[]> {
   const container = getPrivateContainerClient();
   const roundIds = new Set<string>();
-  for await (const item of container.listBlobsFlat({ prefix: "rounds/" })) {
+  for await (const item of container.listBlobsFlat({ prefix: roundsPrefix() })) {
     if (!item.name.endsWith(".json")) continue;
     try {
       const round = await readJson(container.getBlobClient(item.name), RoundSchema, item.name);
