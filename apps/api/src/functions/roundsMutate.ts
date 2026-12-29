@@ -78,6 +78,7 @@ import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
 import {
   assertFrozenBriefIntact,
   buildBriefTeams,
+  buildPublication,
   createBriefFromRound,
   freezeBrief,
   mergeBriefForLock,
@@ -700,16 +701,12 @@ function applyLockToRound(round: Round, lock: LockAttempt): void {
     }
   }
 
-  round.brief = {
-    version: (round.brief?.version ?? 0) + 1,
-    jsonPath: `round-briefs/${lock.roundId}.json`,
-    pdfPath: `round-briefs/${lock.roundId}.pdf`,
-    generatedAt: lock.briefGeneratedAt,
-    pdfStatus: "pending",
-    pdfError: undefined,
-    pdfUpdatedAt: new Date().toISOString(),
+  // Brief Publication: the `round.brief` pointer the PDF worker renders.
+  round.brief = buildPublication(round, {
+    roundId: lock.roundId,
+    briefGeneratedAt: lock.briefGeneratedAt,
     pdfAttemptId: lock.pdfAttemptId,
-  };
+  });
 }
 
 // PDF generation is best-effort AFTER the brief JSON and round are committed: a
