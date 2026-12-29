@@ -1,0 +1,32 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/**/*.mjs", "tests/load/**/*.mjs"],
+      "project": [
+        "scripts/**/*.mjs",
+        "tests/**/*.{ts,js,mjs}",
+        "eslint.config*.mjs"
+      ],
+      "ignore": ["tests/load/*.js"],
+      "ignoreDependencies": ["mssql"],
+      "ignoreBinaries": ["func"]
+    },
+    "apps/api": {
+      "project": ["src/**/*.ts"]
+    },
+    "apps/web": {
+      "project": ["src/**/*.{ts,tsx}"]
+    },
+    "packages/types": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/schemas": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/scoring": {
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

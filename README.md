@@ -87,6 +87,7 @@ make dev-web                   # Vite dev server on :5173 (proxies /api, /blob)
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run e2e` | Playwright E2E (see [tests/e2e/README.md](tests/e2e/README.md)) |
 | `npm run lint` | ESLint across all workspaces + `tests/e2e`/`scripts`, then the SPDX license-header check |
+| `npm run knip` | Dead-code check (unused files, exports, dependencies) via knip |
 | `make clean` | Remove `dist/` and `*.tsbuildinfo` |
 
 Single test file: `npx vitest run path/to/file.test.ts`.
