@@ -18,7 +18,7 @@ protect, so migration/cutover concerns are forward-looking, not remediation.
 ```
 apps/api/         @bccweb/api      — Azure Functions v4 HTTP API (Node 24, ESM, TS)
 apps/web/         @bccweb/web      — React 19 SPA (Vite 8, React Router v8, TS)
-packages/types/   @bccweb/types    — Shared TS interfaces (no runtime deps)
+packages/types/   @bccweb/types    — Shared TS interfaces + pure runtime helpers (status, round-workflow table); no runtime deps
 packages/schemas/ @bccweb/schemas  — Zod schemas, one per blob family (the schema layer)
 packages/scoring/ @bccweb/scoring  — Pure scoring: scoreRound(), computeLeague()
 iac/              Terraform (Azure), 3 roots (bootstrap/shared/environment)

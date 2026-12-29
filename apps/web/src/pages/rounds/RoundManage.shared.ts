@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { PilotSummary, RoundStatus } from "@bccweb/types";
+import type { PilotSummary } from "@bccweb/types";
 import type React from "react";
 
 export function pilotDisplayName(pilotId: string | null, index: PilotSummary[] | null): string {
@@ -47,56 +47,3 @@ export function formatDate(iso: string) {
   });
 }
 
-
-export const WORKFLOW: Record<
-  RoundStatus,
-  Array<{ label: string; endpoint: string; bg: string; color: string; requiresConfirm?: boolean }>
-> = {
-  Proposed: [
-    { label: "Confirm", endpoint: "confirm", bg: "#cfe2ff", color: "#084298" },
-    { label: "Cancel Round", endpoint: "cancel", bg: "#f8d7da", color: "#58151c" },
-  ],
-  Confirmed: [
-    {
-      label: "Mark Brief Complete",
-      endpoint: "brief-complete",
-      bg: "#d0d0ff",
-      color: "#3a00a8",
-      requiresConfirm: true,
-    },
-    { label: "Cancel Round", endpoint: "cancel", bg: "#f8d7da", color: "#58151c" },
-  ],
-  BriefComplete: [
-    {
-      label: "Lock Round",
-      endpoint: "lock",
-      bg: "#fff3cd",
-      color: "#664d03",
-    },
-    {
-      label: "Reopen Brief",
-      endpoint: "reopen",
-      bg: "#e9ecef",
-      color: "#495057",
-      requiresConfirm: true,
-    }
-  ],
-  Locked: [
-    {
-      label: "Complete Round",
-      endpoint: "complete",
-      bg: "#d1e7dd",
-      color: "#0a3622",
-    },
-    {
-      label: "Unlock",
-      endpoint: "unlock",
-      bg: "#e9ecef",
-      color: "#495057",
-    },
-  ],
-  Complete: [],
-  Cancelled: [
-    { label: "Uncancel", endpoint: "uncancel", bg: "#e9ecef", color: "#495057" },
-  ],
-};

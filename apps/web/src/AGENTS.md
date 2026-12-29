@@ -73,9 +73,14 @@ Folder = route domain (`auth`, `rounds`, `results`, `pilots`, `admin`, `club`; p
 - early-return loading / error / forbidden states
 - mutation handlers live in the page file (no shared form layer); inline styles OK
 
-Key pages: `RoundManage.tsx` (~275 — coordinator control-panel shell: loads the round, owns
+Key pages: `RoundManage.tsx` (~281 — coordinator control-panel shell: loads the round, owns
 `runAction`, and composes `RoundManageHeader`, `RoundWorkflowActions`, `RoundMetadataForm`,
 `RoundBriefForm` and `RoundTeamsList`), `RoundBrief.tsx` (locked brief viewer + PDF/image),
-`PilotProfile.tsx` (view/edit profile). Mutation examples: `CreateRound.tsx` →
+`PilotProfile.tsx` (view/edit profile). `RoundWorkflowActions` offers exactly the actions
+`@bccweb/types` `availableRoundActions(status)` says are legal; `pages/rounds/roundWorkflowPresentation.ts`
+owns their labels/colours/display order/confirm-first flags and the typed `workflowActionPath`
+helper (built from the shared `ROUND_WORKFLOW` segment). The auxiliary `Re-sync Sign-to-Fly`
+and `Recreate PureTrack Groups` actions are intentionally outside the transition table.
+Mutation examples: `CreateRound.tsx` →
 `api.post("rounds",…)`; `RegisterForRound.tsx` → `…/register-self`; `PilotProfile.tsx` →
 `api.put("pilots/:id",…)`; `SignToFly.tsx` → `…/teams/:teamId/pilots/:place/sign`.

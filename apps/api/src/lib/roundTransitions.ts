@@ -4,13 +4,16 @@
  * The round write TABLE and its EXECUTOR (issues #274 / #277 / #275 / #276 /
  * #282).
  *
- * `ROUND_WRITES` is the state machine for every round write: each row
- * declares the transition's `from`/`to`, the `lease` strategy, and the
- * rate-limit `endpoint`/`tier`, so each handler in `functions/roundsMutate.ts`
- * is a one-liner over `applyRoundWrite`. The shared pieces — id guard, caller
- * preamble, fine scope check, limiter, storage-error translation, post-commit
- * follow-up, the public-index republish and post-response follow-up — each
- * exist exactly once below.
+ * `ROUND_WRITES` is the executor's table for every round write: each transition
+ * row ADDS the API-only `lease` strategy and rate-limit `endpoint`/`tier` to
+ * the shared `from`/`to`/`segment` in `@bccweb/types` `ROUND_WORKFLOW` (the
+ * single source of truth for transition legality and route segments — see
+ * `sharedTransition`). `create`/`update` are not transitions and stay here.
+ * Each handler in `functions/roundsMutate.ts` is a one-liner over
+ * `applyRoundWrite`. The shared pieces — id guard, caller preamble, fine scope
+ * check, limiter, storage-error translation, post-commit follow-up, the
+ * public-index republish and post-response follow-up — each exist exactly once
+ * below.
  *
  * Todo 1 of #277 covered the four PURE status transitions (confirm / reopen /
  * cancel / uncancel): the whole mutation is `round.status = to`. All ten
@@ -38,7 +41,14 @@ import type {
   HttpResponseInit,
   InvocationContext,
 } from "@azure/functions";
-import type { CallerIdentity, Round, RoundBrief, RoundStatus } from "@bccweb/types";
+import { ROUND_WORKFLOW } from "@bccweb/types";
+import type {
+  CallerIdentity,
+  Round,
+  RoundBrief,
+  RoundStatus,
+  RoundWorkflowAction,
+} from "@bccweb/types";
 import { getCallerIdentity } from "./auth.js";
 import { HttpError } from "./http.js";
 import { mutationRateLimit, type MutationRateLimitTier } from "./rateLimit.js";
@@ -46,17 +56,17 @@ import { updateRoundsIndex } from "./recompute.js";
 import { assertCanManageRound, isCoord } from "./roundAuth.js";
 import { mutateRound, mutateRoundRenewing, mutateRoundWithBrief, mutateRoundWithBriefOrRestore, mutateRoundWithPureTrackEchoes, readRound } from "./roundRecord.js";
 
-export type RoundTransitionName = "confirm" | "reopen" | "cancel" | "uncancel";
+/**
+ * The four pure status transitions — a subset of the shared action list, derived
+ * so it cannot drift from `ROUND_WORKFLOW_ACTIONS`.
+ */
+export type RoundTransitionName = Extract<
+  RoundWorkflowAction,
+  "confirm" | "reopen" | "cancel" | "uncancel"
+>;
 
 /** Every round write; the executor runs all ten. */
-export type RoundWriteName =
-  | RoundTransitionName
-  | "create"
-  | "update"
-  | "briefComplete"
-  | "unlock"
-  | "lock"
-  | "complete";
+export type RoundWriteName = RoundWorkflowAction | "create" | "update";
 
 interface RoundWriteSpecBase {
   /** Rate-limit bucket key suffix — `mutation:{tier}:{endpoint}`. */
@@ -116,15 +126,34 @@ export type RoundWriteSpec =
 export type RoundTransitionSpec = TransitionWriteSpec;
 
 /**
+ * The shared `from`/`to` for a transition action. `@bccweb/types`
+ * `ROUND_WORKFLOW` owns transition legality AND the URL path segment; this
+ * module adds the API-only `kind`/`lease`/`endpoint`/`tier`/`persistFailure`
+ * machinery beside the executor, so `from`/`to` can never drift from the SPA's
+ * offered actions.
+ */
+function sharedTransition(name: RoundWorkflowAction): {
+  kind: "transition";
+  from: readonly RoundStatus[];
+  to: RoundStatus;
+} {
+  return {
+    kind: "transition",
+    from: ROUND_WORKFLOW[name].from,
+    to: ROUND_WORKFLOW[name].to,
+  };
+}
+
+/**
  * The four pure rows, shared by `ROUND_WRITES` (the executor's table) and
  * `ROUND_TRANSITIONS` (the legacy export). One object per row so the two can
  * never drift.
  */
 const PURE_TRANSITIONS: Record<RoundTransitionName, TransitionWriteSpec> = {
-  confirm: { kind: "transition", from: ["Proposed"], to: "Confirmed", lease: "round", endpoint: "confirmRound", tier: "standard" },
-  reopen: { kind: "transition", from: ["BriefComplete"], to: "Confirmed", lease: "round", endpoint: "reopenBrief", tier: "standard" },
-  cancel: { kind: "transition", from: ["Proposed", "Confirmed"], to: "Cancelled", lease: "round", endpoint: "cancelRound", tier: "standard" },
-  uncancel: { kind: "transition", from: ["Cancelled"], to: "Proposed", lease: "round", endpoint: "uncancelRound", tier: "standard" },
+  confirm: { ...sharedTransition("confirm"), lease: "round", endpoint: "confirmRound", tier: "standard" },
+  reopen: { ...sharedTransition("reopen"), lease: "round", endpoint: "reopenBrief", tier: "standard" },
+  cancel: { ...sharedTransition("cancel"), lease: "round", endpoint: "cancelRound", tier: "standard" },
+  uncancel: { ...sharedTransition("uncancel"), lease: "round", endpoint: "uncancelRound", tier: "standard" },
 };
 
 /**
@@ -146,25 +175,19 @@ export const ROUND_WRITES: Record<RoundWriteName, RoundWriteSpec> = {
     tier: "standard",
   },
   briefComplete: {
-    kind: "transition",
-    from: ["Confirmed"],
-    to: "BriefComplete",
+    ...sharedTransition("briefComplete"),
     lease: "roundAndBrief",
     endpoint: "briefCompleteRound",
     tier: "standard",
   },
   unlock: {
-    kind: "transition",
-    from: ["Locked"],
-    to: "Confirmed",
+    ...sharedTransition("unlock"),
     lease: "pureTrackEchoes",
     endpoint: "unlockRound",
     tier: "standard",
   },
   lock: {
-    kind: "transition",
-    from: ["BriefComplete"],
-    to: "Locked",
+    ...sharedTransition("lock"),
     lease: "roundAndBriefRollback",
     endpoint: "lockRound",
     tier: "heavy",
@@ -175,9 +198,7 @@ export const ROUND_WRITES: Record<RoundWriteName, RoundWriteSpec> = {
     },
   },
   complete: {
-    kind: "transition",
-    from: ["Locked"],
-    to: "Complete",
+    ...sharedTransition("complete"),
     lease: "roundRenewing",
     endpoint: "completeRound",
     tier: "heavy",
