@@ -73,7 +73,7 @@ Folder = route domain (`auth`, `rounds`, `results`, `pilots`, `admin`, `club`; p
 - early-return loading / error / forbidden states
 - mutation handlers live in the page file (no shared form layer); inline styles OK
 
-Key pages: `RoundManage.tsx` (~275 — coordinator control-panel shell: loads the round, owns
+Key pages: `RoundManage.tsx` (~281 — coordinator control-panel shell: loads the round, owns
 `runAction`, and composes `RoundManageHeader`, `RoundWorkflowActions`, `RoundMetadataForm`,
 `RoundBriefForm` and `RoundTeamsList`), `RoundBrief.tsx` (locked brief viewer + PDF/image),
 `PilotProfile.tsx` (view/edit profile). `RoundWorkflowActions` offers exactly the actions
