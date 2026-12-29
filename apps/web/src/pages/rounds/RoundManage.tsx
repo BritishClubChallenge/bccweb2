@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useState, useCallback, useEffect } from "react";
 import { Link, useParams } from "react-router";
-import type { Round, PilotSummary, ClubSummary, ClubTeamSummary } from "@bccweb/types";
+import type {
+  Round,
+  PilotSummary,
+  ClubSummary,
+  ClubTeamSummary,
+  RoundWorkflowAction,
+} from "@bccweb/types";
 import { isRosterFrozen, rosterFrozenReason } from "@bccweb/types";
 import { api, ApiError } from "../../lib/api.js";
 import { useAuth } from "../../hooks/useAuth.js";
@@ -31,7 +37,7 @@ export default function RoundManage() {
 
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const [confirmModal, setConfirmModal] = useState<{ label: string; endpoint: string; count: number } | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{ label: string; action: RoundWorkflowAction; count: number } | null>(null);
 
   const [pollCount, setPollCount] = useState(0);
   const [pollTimeout, setPollTimeout] = useState<number | null>(null);

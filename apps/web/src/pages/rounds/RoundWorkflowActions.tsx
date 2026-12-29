@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { RoundStatus } from "@bccweb/types";
+import type { RoundStatus, RoundWorkflowAction } from "@bccweb/types";
 import { api } from "../../lib/api.js";
-import { btnStyle, sectionStyle, WORKFLOW } from "./RoundManage.shared.js";
+import { btnStyle, sectionStyle } from "./RoundManage.shared.js";
 import { Banner } from "../../components/Banner.js";
+import { workflowActionPath, workflowActionsFor } from "./roundWorkflowPresentation.js";
 
 export function RoundWorkflowActions({
   roundId,
@@ -25,14 +26,14 @@ export function RoundWorkflowActions({
   canOverrideSign: boolean;
   actionBusy: string | null;
   actionErr: string | null;
-  confirmModal: { label: string; endpoint: string; count: number } | null;
+  confirmModal: { label: string; action: RoundWorkflowAction; count: number } | null;
   setActionErr: (err: string | null) => void;
   setActionBusy: (busy: string | null) => void;
-  setConfirmModal: (modal: { label: string; endpoint: string; count: number } | null) => void;
+  setConfirmModal: (modal: { label: string; action: RoundWorkflowAction; count: number } | null) => void;
   runAction: (label: string, fn: () => Promise<unknown>) => void;
   recreatePureTrack: () => void;
 }) {
-  const workflowActions = WORKFLOW[status] ?? [];
+  const workflowActions = workflowActionsFor(status);
   const canRecreatePt = status === "Locked" || status === "Complete";
   const hasActions = workflowActions.length > 0 || canRecreatePt || canOverrideSign;
 
@@ -41,25 +42,25 @@ export function RoundWorkflowActions({
   return (
     <div style={{ ...sectionStyle, display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
       <strong style={{ fontSize: "0.85rem", color: "#555" }}>Actions:</strong>
-      {workflowActions.map((a) => (
+      {workflowActions.map(({ action, presentation }) => (
         <button
-          key={a.endpoint}
+          key={action}
           disabled={actionBusy !== null}
-          style={btnStyle(a.color, a.bg)}
+          style={btnStyle(presentation.color, presentation.bg)}
           onClick={() => {
-            if (a.requiresConfirm) {
+            if (presentation.requiresConfirm) {
               setActionErr(null);
-              setActionBusy(a.label);
-              api.post<{ invalidatedSignatureCount: number }>(`rounds/${roundId}/${a.endpoint}?dryRun=true`)
-                .then(res => setConfirmModal({ label: a.label, endpoint: a.endpoint, count: res.invalidatedSignatureCount || 0 }))
+              setActionBusy(presentation.label);
+              api.post<{ invalidatedSignatureCount: number }>(`${workflowActionPath(roundId, action)}?dryRun=true`)
+                .then(res => setConfirmModal({ action, label: presentation.label, count: res.invalidatedSignatureCount || 0 }))
                 .catch(ex => setActionErr(ex instanceof Error ? ex.message : "Dry run failed"))
                 .finally(() => setActionBusy(null));
             } else {
-              void runAction(a.label, () => api.post(`rounds/${roundId}/${a.endpoint}`));
+              void runAction(presentation.label, () => api.post(workflowActionPath(roundId, action)));
             }
           }}
         >
-          {actionBusy === a.label ? "Working…" : a.label}
+          {actionBusy === presentation.label ? "Working…" : presentation.label}
         </button>
       ))}
       {canOverrideSign && (
@@ -95,9 +96,9 @@ export function RoundWorkflowActions({
               <button onClick={() => setConfirmModal(null)} style={btnStyle("#333", "#e9ecef")}>Cancel</button>
               <button
                 onClick={() => {
-                  const { label, endpoint } = confirmModal;
+                  const { label, action } = confirmModal;
                   setConfirmModal(null);
-                  void runAction(label, () => api.post(`rounds/${roundId}/${endpoint}`));
+                  void runAction(label, () => api.post(workflowActionPath(roundId, action)));
                 }}
                 style={btnStyle("#fff", "#dc3545")}
               >
