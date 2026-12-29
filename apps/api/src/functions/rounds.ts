@@ -14,7 +14,9 @@ import {
   getCallerIdentity,
   unauthorizedResponse,
 } from "../lib/auth.js";
+import type { RoundView } from "@bccweb/types";
 import { canManageRound, redactRoundSnapshots } from "../lib/roundAuth.js";
+import { computeRoundGateState } from "../lib/roundGateState.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 
 const RoundsIndexSchema = z.array(RoundSummarySchema);
@@ -62,10 +64,13 @@ async function getRoundById(
       RoundSchema,
       `rounds/${id}.json`,
     );
-    // Snapshot PII (medical/emergency/contact) is manager-only; others get it stripped.
-    const body = canManageRound(caller, round)
-      ? round
-      : redactRoundSnapshots(round);
+    // Snapshot PII (medical/emergency/contact) is manager-only; others get it
+    // stripped and receive the bare round (no gate state).
+    if (!canManageRound(caller, round)) {
+      return { status: 200, jsonBody: redactRoundSnapshots(round) };
+    }
+    const gateState = await computeRoundGateState(round);
+    const body: RoundView = { ...round, gateState };
     return { status: 200, jsonBody: body };
   } catch (err: unknown) {
     if ((err as { statusCode?: number }).statusCode === 404) {
