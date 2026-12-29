@@ -1,12 +1,17 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 /**
- * Structural guard for issue #283: the round record (`lib/roundRecord.ts`) and
- * its path leaf (`lib/roundPaths.ts`) own round storage access. Each allowlist
- * below is the exact set of non-test modules that still reach round blobs
- * directly; it shrinks in batches A–E as each owner migrates onto the record
- * and must never grow. Set equality (not `toContain`) keeps the guard green on
- * the base and makes every batch removal a deliberate edit here.
+ * Structural gate for the round store: the round record (`lib/roundRecord.ts`)
+ * and its path leaf (`lib/roundPaths.ts`) own round storage access. Every row
+ * below is a zero-allowlist property (the owner pair is excluded), so a
+ * non-owner module that constructs a round path or reaches round storage
+ * directly fails the build. Set equality (not `toContain`) keeps the gate exact
+ * and makes any intentional ownership change a deliberate edit here.
+ *
+ * Known limit: these rows cannot catch a fully obfuscated path
+ * (`["rounds", id + ".json"].join("/")`) or a new raw-container round access;
+ * that is why row (d) pins the leaf's importers too. Do not chase it with more
+ * regexes.
  */
 
 import { promises as fs } from "node:fs";
@@ -17,7 +22,7 @@ import { describe, expect, it } from "vitest";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, "..", "..");
 
-/** The record and its path leaf are the owners; the guard never counts them. */
+/** The record and its path leaf are the owners; the gate never counts them. */
 const OWNERS = new Set(["lib/roundRecord.ts", "lib/roundPaths.ts"]);
 
 /** Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path. */
@@ -50,17 +55,42 @@ function filesMatching(pattern: RegExp): string[] {
   return matched.sort();
 }
 
-describe("round store migration guard (issue #283)", () => {
-  it("(a) round-path literal owners match the settled allowlist", () => {
-    // The round RECORD and its path leaf are excluded above; the only residual
-    // owner is the justified round CREATE write (#288 owns create-before-lease).
-    expect(filesMatching(/`rounds\/\$\{/)).toEqual([
-      "functions/roundsMutate.ts",
-    ]);
+function filesMatchingAny(patterns: RegExp[]): string[] {
+  const matched: string[] = [];
+  for (const [rel, source] of SOURCES) {
+    if (patterns.some((pattern) => pattern.test(source))) matched.push(rel);
+  }
+  return matched.sort();
+}
+
+/**
+ * Row (a) patterns: the round path is built by a template literal, or written
+ * as a complete quoted segment prefix (optionally concatenated with the id).
+ * A route template like `route: "rounds/{id}"` is NOT a path and must not
+ * match — the self-test below pins that.
+ */
+const ROUND_PATH_PATTERNS: RegExp[] = [
+  /`rounds\/\$\{/,
+  /["']rounds\/["']/,
+  /["']rounds\/["']\s*\+/,
+];
+
+describe("round store migration gate (issue #283, zero-allowlist in #284)", () => {
+  it("(a) no non-owner module builds a round-path literal", () => {
+    // The round RECORD and its path leaf are excluded above; every round path
+    // is obtained from `roundPath(id)` in the leaf.
+    expect(filesMatchingAny(ROUND_PATH_PATTERNS)).toEqual([]);
+  });
+
+  it("(a) self-test: a route template like round id does not match row (a)", () => {
+    const routeSource = 'const route = "rounds/{id}";';
+    for (const pattern of ROUND_PATH_PATTERNS) {
+      expect(pattern.test(routeSource)).toBe(false);
+    }
   });
 
   it("(b) private round-loader owners match the settled allowlist", () => {
-    // The seven non-translator loaders disappear in batch A; the list ends at
+    // The seven non-translator loaders disappeared in batch A; the list ends at
     // `roundTransitions.ts`, the executor's error translator.
     expect(
       filesMatching(
@@ -71,20 +101,19 @@ describe("round store migration guard (issue #283)", () => {
     ]);
   });
 
-  it("(c) round-listing owners match the settled allowlist", () => {
-    // `listBlobsFlat({ prefix: "rounds/" })` is invisible to the round-path
-    // regex; `puretrack.ts` is the justified residual entry recorded for #284.
-    expect(filesMatching(/prefix:\s*"rounds\/"/)).toEqual([
-      "functions/puretrack.ts",
-    ]);
+  it("(c) no non-owner module lists with a literal round prefix", () => {
+    // Only the quoted literal is forbidden; `prefix: roundsPrefix()` in
+    // `functions/puretrack.ts` is allowed and is accounted for by row (d).
+    expect(filesMatching(/prefix:\s*"rounds\/"/)).toEqual([]);
   });
 
   it("(d) roundPaths.js importers match the settled allowlist", () => {
     // A literal-only check could be bypassed by importing `roundPath(id)` from
     // the leaf instead of building the template; pin every importer (the record
-    // itself is an OWNER and excluded). `lib/blob.ts` (the joint-lease helper)
-    // and `lib/puretrackStatus.ts` (a recorded #284 residual) share the leaf.
+    // itself is an OWNER and excluded). Set equality: the set must never grow.
     expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([
+      "functions/puretrack.ts",
+      "functions/roundsMutate.ts",
       "lib/blob.ts",
       "lib/puretrackStatus.ts",
     ]);
