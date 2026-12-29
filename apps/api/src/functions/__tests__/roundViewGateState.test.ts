@@ -392,4 +392,25 @@ describe("getRoundById — gateState (#281)", () => {
     expect((body.gateState as { lock: unknown }).lock).toBeNull();
     expect(errorSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("M: a tampered brief hash leaves lock null (the handler reports BRIEF_HASH_MISMATCH first)", async () => {
+    const teamId = randomUUID();
+    const pilotId = randomUUID();
+    const { roundId, clubId } = await seedRound({
+      status: "BriefComplete",
+      teams: [
+        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
+      ],
+    });
+    const brief = makeBrief(roundId, 1);
+    await writePrivateJson(`round-briefs/${roundId}.json`, {
+      ...brief,
+      hash: "TAMPERED-HASH-DOES-NOT-MATCH-MATERIAL",
+    });
+    const { user } = await makeUser({ roles: ["Admin"], clubId });
+
+    const body = await getRound(roundId, user);
+
+    expect((body.gateState as { lock: unknown }).lock).toBeNull();
+  });
 });

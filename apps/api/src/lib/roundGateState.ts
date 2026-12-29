@@ -11,6 +11,7 @@ import { BriefSchema } from "@bccweb/schemas";
 import { getPrivateBlobClient } from "./blob.js";
 import { readJson } from "./blobJson.js";
 import { findUnaccountedSlots } from "./roundGates.js";
+import { computeBriefHash } from "./signTofly/briefVersion.js";
 import { readRoundSignatureLedger } from "./signTofly/resolution.js";
 
 /**
@@ -43,7 +44,7 @@ export async function computeRoundGateState(
   if (offered.includes("lock")) {
     try {
       const brief = await readBriefOrNull(round.id);
-      if (brief) {
+      if (brief && isFrozenBriefIntact(brief)) {
         const unsigned = (await readRoundSignatureLedger(round.id))
           .resolveAgainst(brief)
           .unsignedSlots(round);
@@ -69,6 +70,19 @@ export async function computeRoundGateState(
   }
 
   return { lock, complete };
+}
+
+/**
+ * Mirrors `assertFrozenBriefIntact` in `roundsMutate.ts`: only report the
+ * signature gate when the frozen brief's material still matches its hash. A
+ * tampered brief makes the lock handler reject with `BRIEF_HASH_MISMATCH`
+ * before it ever checks signatures, and signing/override is rejected too, so a
+ * `SIGNATURES_INCOMPLETE` notice would disable the button on a reason the
+ * operator cannot clear by signing. Leave `lock` null and let the handler
+ * answer with the earlier error.
+ */
+function isFrozenBriefIntact(brief: RoundBrief): boolean {
+  return brief.hash !== undefined && computeBriefHash(brief) === brief.hash;
 }
 
 async function readBriefOrNull(roundId: string): Promise<RoundBrief | null> {
