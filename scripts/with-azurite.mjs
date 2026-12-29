@@ -72,7 +72,12 @@ function connectionStrings({ blob, queue, table }) {
   return {
     blob: prefix + blobEndpoint,
     queues: prefix + blobEndpoint + queueEndpoint + tableEndpoint,
-    statusUrl: `http://127.0.0.1:${blob}/${ACCOUNT}?comp=list`,
+    // One status probe per service. Azurite answers each with 400/403 when up.
+    statusUrls: [
+      `http://127.0.0.1:${blob}/${ACCOUNT}?comp=list`,
+      `http://127.0.0.1:${queue}/${ACCOUNT}?comp=list`,
+      `http://127.0.0.1:${table}/${ACCOUNT}?comp=list`,
+    ],
   };
 }
 
@@ -85,10 +90,20 @@ async function isReachable(url) {
   }
 }
 
-async function waitForAzurite(url, timeoutMs = 30_000) {
+/**
+ * All three services must answer before the command starts: a lost race on the
+ * queue/table port would otherwise let the blob probe pass and launch the
+ * command against a half-bound emulator.
+ */
+async function allServicesReady(urls) {
+  const results = await Promise.all(urls.map((url) => isReachable(url)));
+  return results.every(Boolean);
+}
+
+async function waitForAzurite(urls, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await isReachable(url)) return;
+    if (await allServicesReady(urls)) return;
     await delay(250);
   }
   throw new Error("Azurite did not become ready within 30s");
@@ -174,7 +189,7 @@ async function startAzurite() {
 
     try {
       await Promise.race([
-        waitForAzurite(strings.statusUrl),
+        waitForAzurite(strings.statusUrls),
         // Fail fast if the process exits (e.g. a lost port race) instead of
         // waiting out the full readiness timeout.
         new Promise((_, reject) => {
@@ -183,6 +198,10 @@ async function startAzurite() {
           );
         }),
       ]);
+      // The process can also exit in the gap between readiness and here.
+      if (azurite.exitCode !== null) {
+        throw new Error(`Azurite exited after becoming ready (code ${azurite.exitCode})`);
+      }
       return strings;
     } catch (error) {
       lastError = error;
