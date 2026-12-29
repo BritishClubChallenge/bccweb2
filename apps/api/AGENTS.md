@@ -85,6 +85,10 @@ Vitest ([vitest.config.ts](vitest.config.ts)):
   test files run in parallel because each provisions its own container namespace; tests
   within a file stay sequential for stable blob state. `sequence.groupOrder: 1` keeps the
   API project's worker count distinct from the other projects in the root workspace.
+- Evidence captures (burst logs, request traces) are opt-in via `helpers/evidence.ts`:
+  set `BCC_EVIDENCE_DIR=<dir>` to write them. The suite is otherwise hermetic — it
+  never writes into the repository, so tests behave the same in the main checkout and
+  in a worktree.
 - `TEST_BCRYPT_COST` honored only when `NODE_ENV === "test"`; else cost stays 12.
 - 3 heavy tests excluded (`blob`, `puretrack`, `telemetry.integration`) — reasons inline;
   run via `make test-heavy`.
