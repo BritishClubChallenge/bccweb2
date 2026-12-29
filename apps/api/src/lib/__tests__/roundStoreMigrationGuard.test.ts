@@ -29,8 +29,13 @@ const SRC = path.resolve(HERE, "..", "..");
 /** The record and its path leaf are the owners; the gate never counts them. */
 const OWNERS = new Set(["lib/roundRecord.ts", "lib/roundPaths.ts"]);
 
-/** Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path. */
-async function nonTestSources(): Promise<Map<string, string>> {
+/**
+ * Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path.
+ * `includeOwners` keeps the round owners in the map for the rows that are not
+ * about round-path ownership (e.g. the brief-read row), so they cannot hide a
+ * regression behind their exclusion from the round-only rows.
+ */
+async function nonTestSources(includeOwners = false): Promise<Map<string, string>> {
   const sources = new Map<string, string>();
   async function walk(dir: string): Promise<void> {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -40,7 +45,7 @@ async function nonTestSources(): Promise<Map<string, string>> {
         await walk(full);
       } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
         const rel = path.relative(SRC, full).split(path.sep).join("/");
-        if (OWNERS.has(rel)) continue;
+        if (!includeOwners && OWNERS.has(rel)) continue;
         sources.set(rel, await fs.readFile(full, "utf8"));
       }
     }
@@ -50,6 +55,15 @@ async function nonTestSources(): Promise<Map<string, string>> {
 }
 
 const SOURCES = await nonTestSources();
+const ALL_SOURCES = await nonTestSources(true);
+
+function filesMatchingIn(sources: Map<string, string>, pattern: RegExp): string[] {
+  const matched: string[] = [];
+  for (const [rel, source] of sources) {
+    if (pattern.test(source)) matched.push(rel);
+  }
+  return matched.sort();
+}
 
 function filesMatching(pattern: RegExp): string[] {
   const matched: string[] = [];
@@ -153,8 +167,10 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
     // primitives; a `readJson` of a BriefSchema blob anywhere else is a new
     // brief read that bypassed it. The pattern spans newlines and arbitrary
     // argument nesting (a client argument can itself call a path builder).
+    // Scanned over ALL_SOURCES: the round owners are excluded from the
+    // round-path rows, and `roundRecord.ts` used to hold one of these reads.
     expect(
-      filesMatching(/readJson\([^;]*?BriefSchema/s),
+      filesMatchingIn(ALL_SOURCES, /readJson\([^;]*?BriefSchema/s),
     ).toEqual(["lib/roundBrief.ts"]);
   });
 });
