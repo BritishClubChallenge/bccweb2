@@ -5,6 +5,9 @@
  *
  * - beforeAll: create both containers ("data", "data-private") in Azurite
  *
+ * Stale `test-*` container sweeping happens once per run in
+ * `azuriteGlobalSetup.ts` (configured as Vitest `globalSetup`), not per file.
+ *
  * Requires Azurite running locally (make azurite).
  * Uses BLOB_CONNECTION_STRING defaulting to the Azurite dev connection string.
  *
@@ -21,9 +24,18 @@ import { BlobServiceClient, ContainerClient } from "@azure/storage-blob";
 import { afterAll, beforeAll, expect } from "vitest";
 import { resetBlobSingletons } from "../../lib/blob.js";
 
-const usesAzurite = !expect
-  .getState()
-  .testPath?.endsWith("/storageClients.test.ts");
+// Test files that fully mock the storage SDK and never touch Azurite. Kept as an
+// explicit allowlist (by basename) so a new file is provisioned by default.
+const SKIP_AZURITE = new Set([
+  "storageClients.test.ts",
+  "blob.singleton.test.ts",
+  "blob.ensureIndex.test.ts",
+  "blob.leaseRenewing.test.ts",
+  "blob.leaseRetry.test.ts",
+]);
+
+const testFile = expect.getState().testPath?.split("/").pop() ?? "";
+const usesAzurite = !SKIP_AZURITE.has(testFile);
 
 // MODULE SCOPE: must run before any test imports of lib/blob.ts read these envs.
 const suffix = randomBytes(6).toString("hex");
@@ -57,54 +69,11 @@ export function getPrivateContainer(): ContainerClient {
   return privateContainer;
 }
 
-/**
- * Best-effort sweep of stale `test-*` containers older than 1h.
- *
- * SAFETY: only runs when CONNECTION_STRING targets a local Azurite endpoint
- * (127.0.0.1 or localhost). Never sweep against real Azure storage accounts.
- * Sweep failures are logged and swallowed — they must never fail tests.
- */
-async function sweepStaleTestContainers(
-  svc: BlobServiceClient,
-): Promise<void> {
-  if (
-    !CONNECTION_STRING.includes("127.0.0.1") &&
-    !CONNECTION_STRING.includes("localhost")
-  ) {
-    return;
-  }
-
-  const oneHourMs = 60 * 60 * 1000;
-  const cutoff = Date.now() - oneHourMs;
-
-  try {
-    for await (const c of svc.listContainers()) {
-      if (!c.name.startsWith("test-")) continue;
-      const lm = c.properties?.lastModified;
-      const ts = lm ? new Date(lm).getTime() : NaN;
-      if (!Number.isFinite(ts) || ts > cutoff) continue;
-      try {
-        await svc.getContainerClient(c.name).deleteIfExists();
-      } catch (err) {
-        // Best-effort — log and continue.
-         
-        console.warn(`[azurite-sweep] failed to delete ${c.name}:`, err);
-      }
-    }
-  } catch (err) {
-     
-    console.warn("[azurite-sweep] listContainers failed:", err);
-  }
-}
-
 // ─── Lifecycle hooks ─────────────────────────────────────────────────────────
 
 beforeAll(async () => {
   if (!usesAzurite) return;
   blobService = BlobServiceClient.fromConnectionString(CONNECTION_STRING);
-
-  // Sweep stale test-* containers BEFORE creating ours. Best-effort.
-  await sweepStaleTestContainers(blobService);
 
   // Re-initialize lib/blob.ts singletons so they re-read the env vars set
   // at module scope above. Without this, vitest pool configs like
