@@ -9,11 +9,10 @@
 // federation). The hosted Renovate App must NOT also be installed on this repo. Read the
 // header of that workflow before editing either.
 //
-// Schedule: `schedule:quarterly` is `* * 1 */3 *` — the 1st of Jan/Apr/Jul/Oct,
-// the cadence the old .github/dependabot.yml used. The window is a floor, not a
-// ceiling: the Dependency Dashboard issue (enabled by `config:recommended`) lists
-// every pending update and lets you trigger any one of them immediately by
-// ticking its checkbox.
+// Schedule: `schedule:monthly` is `* 0-3 1 * *` — the 1st of every month, in the
+// timezone below. The window is a floor, not a ceiling: the Dependency Dashboard
+// issue (enabled by `config:recommended`) lists every pending update and lets you
+// trigger any one of them immediately by ticking its checkbox (`unschedule-branch`).
 //
 // Major updates are opt-in via that same dashboard: `:approveMajorUpdates` keeps
 // them off the PR list until someone ticks them.
@@ -26,7 +25,7 @@
 
   extends: [
     "config:recommended", // Dependency Dashboard, semantic commits, ecosystem groups
-    "schedule:quarterly", // 1st of Jan/Apr/Jul/Oct — the Dependabot cadence
+    "schedule:monthly", // 1st of each month — where minor/patch land
     ":approveMajorUpdates", // majors wait for a tick on the dashboard
     ":configMigration", // let Renovate PR its own config forward
   ],
@@ -34,7 +33,7 @@
   timezone: "Europe/London",
 
   // A second source of security PRs, alongside the App's Dependabot-alert read.
-  // These are raised immediately, outside the quarterly window.
+  // These are raised immediately, outside the schedule window.
   osvVulnerabilityAlerts: true,
 
   // `build(deps): bump …` / `ci(deps): bump …`, matching the repo's history.
@@ -42,11 +41,14 @@
   commitMessageAction: "bump",
 
   // Dependabot's open-pull-requests-limit was 10; keep that ceiling. Drop the
-  // default 2-PR/hour throttle so the dashboard can drain a quarterly batch.
+  // default 2-PR/hour throttle so the dashboard can drain a monthly batch.
   prConcurrentLimit: 10,
   prHourlyLimit: 0,
 
-  // Refresh the lockfiles (root npm workspaces + scripts/migrate) each quarter.
+  // Refresh the lockfiles (root npm workspaces + scripts/migrate) quarterly — a
+  // deliberate exception to the monthly schedule above. This is the update that
+  // re-resolves the whole tree, so it is by far the churniest and the one least
+  // worth paying for monthly.
   lockFileMaintenance: {
     enabled: true,
     schedule: ["* * 1 */3 *"],
