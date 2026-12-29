@@ -122,7 +122,8 @@ its own postinstall, which downloads the platform binary (mise.lock pins the npm
 package and dependency graph, not the binary checksum). That postinstall depends on
 `extract-zip`, which silently truncates on some Node releases (24.16.0 and 26.13.1
 were both seen broken) — hence the Node 24.24.0 pin; re-verify `func --version`
-whenever the Node pin moves. `[settings] lockfile = true` keeps the lock current on `mise install`, and
+whenever the Node pin moves (CI's `setup-node-mise` action checks it matches the pin
+on every install). `[settings] lockfile = true` keeps the lock current on `mise install`, and
 `jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
 exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
 result. Tools with no mise registry entry are declared with an explicit backend, e.g.
