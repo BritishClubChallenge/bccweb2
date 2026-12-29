@@ -11,7 +11,9 @@ Tests run on [Vitest](https://vitest.dev). Run the API tests with:
 Prerequisite:
 
 - Start Azurite first: `make azurite` (from repo root; API tests create
-  per-file Azurite containers and will fail without it).
+  per-file Azurite containers and will fail without it). The emulator runs
+  in-memory (`--inMemoryPersistence`), so its state resets on restart — re-run
+  `make seed` if you had seeded fixtures.
 
 ### PureTrack integration tests (opt-in, live API)
 

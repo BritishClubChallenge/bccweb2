@@ -119,7 +119,7 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 | `make test`      | `vitest run` (workspace mode). **Requires Azurite up for API tests.**     |
 | `make test-heavy`| The 3 excluded heavy API tests (see Testing).                            |
 | `make dev`       | Full stack natively (Azurite + API + Web); Ctrl-C stops everything.       |
-| `make azurite`   | Azurite alone, natively (`--skipApiVersionCheck`), for the 3-terminal workflow. |
+| `make azurite`   | Azurite alone, in-memory (`--inMemoryPersistence --skipApiVersionCheck`), for the 3-terminal workflow. |
 | `make dev-api` / `dev-web` | Functions host `:7071` (needs Azurite) / Vite dev `:5173`.      |
 | `make seed`      | Generate/reuse private admin credentials, then seed fixtures.              |
 | `make seed-rounds` | Optional 4-round browsing data; not a `make loadtest` prerequisite.       |
@@ -131,7 +131,11 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 
 Single-file: `npx vitest run path/to/file.test.ts`. Watch: `npm run test:watch`.
 No Docker: Azurite runs natively from the pinned `azurite` devDependency via
-`make azurite` / `make dev` (`scripts/dev-stack.mjs` orchestrates the latter).
+`make azurite` / `make dev` (`scripts/dev-stack.mjs` orchestrates the latter). It
+runs with `--inMemoryPersistence` — Azurite's on-disk extents are append-only and
+never reclaimed, so a persistent store grew by tens of MB per test run and
+degraded local runs; in-memory is also roughly twice as fast. State is therefore
+ephemeral: re-run `make seed` (and `make seed-rounds`) after each Azurite restart.
 
 **Load testing**: canonical fixtures are 500 pilots / 25 clubs / 50 teams / 10
 pilots per team, with 25 coordinators and 50 captains. `make loadtest` is one Node

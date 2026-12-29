@@ -70,7 +70,7 @@ async function waitForAzurite(timeoutMs = 30_000) {
 
 async function main() {
   console.log("[dev-stack] starting Azurite...");
-  spawnManaged("npx", ["azurite", "--location", ".azurite", "--skipApiVersionCheck", "--silent"]);
+  spawnManaged("npx", ["azurite", "--inMemoryPersistence", "--skipApiVersionCheck", "--silent"]);
   await waitForAzurite();
 
   console.log("[dev-stack] starting API and Web...");

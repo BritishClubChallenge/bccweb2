@@ -78,7 +78,8 @@ If adding a new exception, append a row with the format:
 
 ## How to Run the Scanner Locally
 
-Requires Azurite running (`make azurite`) and containers initialised:
+Requires Azurite running (`make azurite`, in-memory) and containers initialised
+(re-run `init-storage.mjs` after an Azurite restart, since state is not persisted):
 
 ```sh
 node scripts/init-storage.mjs

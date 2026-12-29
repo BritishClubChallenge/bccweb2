@@ -61,8 +61,8 @@ dev: ## Start full local dev stack natively (Azurite + API + Web); Ctrl-C stops 
 	node scripts/dev-stack.mjs
 
 .PHONY: azurite
-azurite: ## Start Azurite natively (no Docker); for standalone use in the 3-terminal workflow
-	npx azurite --location .azurite --skipApiVersionCheck
+azurite: ## Start Azurite natively in-memory (no Docker); for the 3-terminal workflow
+	npx azurite --inMemoryPersistence --skipApiVersionCheck
 
 .PHONY: dev-api
 dev-api: build-types build-scoring build-api ## Start Azure Functions host (requires Azurite: make azurite)

@@ -73,7 +73,8 @@ Vitest ([vitest.config.ts](vitest.config.ts)):
   `127.0.0.1` only. Isolation must NOT rely on fresh-worker-per-file —
   `helpers/setup.ts` calls `resetBlobSingletons()` before container creation (contains
   blast radius: a file crashing mid-lease can't stall the next behind a 30s lease
-  timeout).
+  timeout). Tests require `make azurite`; the emulator runs in-memory
+  (`--inMemoryPersistence`, see root AGENTS.md), so its state resets on restart.
 - `@azure/functions` is **mocked** — `app.http()` populates a registry; tests invoke via
   `getRegisteredHandler(name)` (queue triggers via `getRegisteredQueueHandler(name)`).
   `email`, `pdf`, `puretrack` are mocked too. `helpers/seed.ts` prefers handlers but uses
