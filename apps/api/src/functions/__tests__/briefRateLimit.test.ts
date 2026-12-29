@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { HttpResponseInit } from "@azure/functions";
 import type { Round, RoundBrief } from "@bccweb/types";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
+import {
+  readEvidence,
+  writeEvidence,
+} from "../../__tests__/helpers/evidence.js";
 import {
   makeRound,
   makeUser,
@@ -24,11 +25,8 @@ vi.mock("../../lib/pdf.js", () => ({
 
 import "../brief.js";
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "..", "..", "..", "..", "..");
-const EVIDENCE_DIR = path.join(REPO_ROOT, ".omo", "evidence");
-const RED_GREEN_EVIDENCE = path.join(EVIDENCE_DIR, "task-9-updateRoundBrief-403.txt");
-const PRESERVATION_EVIDENCE = path.join(EVIDENCE_DIR, "task-9-brief-409-dryrun.txt");
+const RED_GREEN_EVIDENCE = "task-9-updateRoundBrief-403.txt";
+const PRESERVATION_EVIDENCE = "task-9-brief-409-dryrun.txt";
 
 interface Observation {
   label: string;
@@ -118,10 +116,8 @@ async function drainUpdateRoundBriefHeavyBucket(
   return statuses;
 }
 
-async function writeEvidence(): Promise<void> {
-  await fs.mkdir(EVIDENCE_DIR, { recursive: true });
-
-  const prior = await fs.readFile(RED_GREEN_EVIDENCE, "utf8").catch(() => "");
+async function captureEvidence(): Promise<void> {
+  const prior = (await readEvidence(RED_GREEN_EVIDENCE)) ?? "";
   const priorRedLine = prior.split("\n").find((line) => line.startsWith("RED pre-fix"));
   const currentRed = redGreenObservations.find((o) => o.label === "cross-club after drain");
   const redLine = priorRedLine ?? (currentRed?.status === 429
@@ -129,7 +125,7 @@ async function writeEvidence(): Promise<void> {
     : "RED pre-fix: not captured in this run; see earlier failing vitest output");
   const green = redGreenObservations.find((o) => o.label === "cross-club after drain");
 
-  await fs.writeFile(
+  await writeEvidence(
     RED_GREEN_EVIDENCE,
     [
       "Task 9 — updateRoundBrief 403 before 429 evidence",
@@ -144,7 +140,7 @@ async function writeEvidence(): Promise<void> {
     ].join("\n"),
   );
 
-  await fs.writeFile(
+  await writeEvidence(
     PRESERVATION_EVIDENCE,
     [
       "Task 9 — updateRoundBrief 409 and merge preservation evidence",
@@ -161,7 +157,7 @@ describe("updateRoundBrief rate-limit ordering", () => {
   });
 
   afterAll(async () => {
-    await writeEvidence();
+    await captureEvidence();
   });
 
   it("forbidden cross-club RoundsCoord gets 403 without Retry-After even after heavy bucket drain", async () => {

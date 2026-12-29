@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 // allow: SIZE_OK — one Vitest module registry is required for the cumulative F3 wire log.
-import { promises as fs } from "node:fs";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { BriefSchema, RoundSchema } from "@bccweb/schemas";
+import { writeEvidence } from "../../__tests__/helpers/evidence.js";
 import type { PureTrackGroupJob } from "../../lib/queue.js";
 import type { Round, RoundBrief, User } from "@bccweb/types";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -97,11 +95,6 @@ type Fixture = {
   readonly teamId: string;
   readonly pilotId: string;
 };
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WORKTREE_ROOT = path.resolve(HERE, "..", "..", "..", "..", "..");
-const EVIDENCE_DIR = path.resolve(WORKTREE_ROOT, "..", "..", ".omo", "evidence");
-const REQUEST_LOG_PATH = path.join(EVIDENCE_DIR, "f3-puretrack-mock-requests.json");
 
 function parseBody(body: unknown): unknown {
   if (typeof body !== "string") return null;
@@ -392,8 +385,10 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  await fs.mkdir(EVIDENCE_DIR, { recursive: true });
-  await fs.writeFile(REQUEST_LOG_PATH, `${JSON.stringify(upstream.log, null, 2)}\n`);
+  await writeEvidence(
+    "f3-puretrack-mock-requests.json",
+    `${JSON.stringify(upstream.log, null, 2)}\n`,
+  );
 });
 
 describe("F3 deterministic PureTrack registered-handler integration", () => {

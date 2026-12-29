@@ -1,21 +1,15 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "crypto";
-import { promises as fs } from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
 import { describe, expect, test } from "vitest";
 import type { HttpResponseInit } from "@azure/functions";
 
 import { getRegisteredHandler } from "../../__tests__/helpers/setup.js";
 import { makeAuthRequest } from "../../__tests__/helpers/api.js";
+import { writeEvidence } from "../../__tests__/helpers/evidence.js";
 import { makeClubTeam, makeUser } from "../../__tests__/helpers/seed.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import "../clubTeams.js";
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "..", "..", "..", "..", "..");
-const EVIDENCE_DIR = path.join(REPO_ROOT, ".omo", "evidence");
 
 const ctx = {
   invocationId: "club-teams-rate-limit-order-test",
@@ -54,9 +48,8 @@ function responseHeader(res: HttpResponseInit, name: string): string | undefined
   return (res.headers as Record<string, string | undefined>)[name];
 }
 
-async function writeEvidence(fileName: string, lines: string[]): Promise<void> {
-  await fs.mkdir(EVIDENCE_DIR, { recursive: true });
-  await fs.writeFile(path.join(EVIDENCE_DIR, fileName), `${lines.join("\n")}\n`);
+async function captureEvidence(fileName: string, lines: string[]): Promise<void> {
+  await writeEvidence(fileName, `${lines.join("\n")}\n`);
 }
 
 describe("clubTeams mutation rate-limit ordering", () => {
@@ -93,7 +86,7 @@ describe("clubTeams mutation rate-limit ordering", () => {
     });
     sequence.push(forbidden.status);
 
-    await writeEvidence("task-4-updateClubTeam-403.txt", [
+    await captureEvidence("task-4-updateClubTeam-403.txt", [
       "Task 4 — updateClubTeam forbidden cross-club coord after draining same endpoint",
       "Endpoint: PUT /api/club-teams/{id}; handler: updateClubTeam; tier: standard (capacity=30)",
       "PRE-fix RED proof: focused run before reorder failed with AssertionError expected 429 to be 403; final forbidden cross-club request returned 429 when rate-limit ran before existing-team scope check.",
@@ -127,7 +120,7 @@ describe("clubTeams mutation rate-limit ordering", () => {
       },
     });
 
-    await writeEvidence("task-4-createClubTeam-400.txt", [
+    await captureEvidence("task-4-createClubTeam-400.txt", [
       "Task 4 — createClubTeam missing clubId behavior preservation",
       "Endpoint: POST /api/club-teams; handler: createClubTeam",
       `status: ${res.status}`,

@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HttpResponseInit } from "@azure/functions";
 import type { Round } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
+import { writeEvidence } from "../../__tests__/helpers/evidence.js";
 import { makeRound, makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 
@@ -21,9 +21,8 @@ vi.mock("../../lib/queue.js", async (importOriginal) => ({
 import { enqueuePureTrackGroupJob } from "../../lib/queue.js";
 import "../puretrack.js";
 
-async function captureEvidence(path: string, res: HttpResponseInit) {
-  await mkdir(".omo/evidence", { recursive: true });
-  await writeFile(path, JSON.stringify({ status: res.status, jsonBody: res.jsonBody }, null, 2));
+async function captureEvidence(name: string, res: HttpResponseInit) {
+  await writeEvidence(name, JSON.stringify({ status: res.status, jsonBody: res.jsonBody }, null, 2));
 }
 
 async function makeIdleLockedRound(roundId: string, organisingClubId: string): Promise<void> {
@@ -76,7 +75,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
       roundId,
       attemptId: expect.any(String),
     });
-    await captureEvidence(".omo/evidence/task-1-own-club-202.txt", res);
+    await captureEvidence("task-1-own-club-202.txt", res);
   });
 
   it("returns CONFLICT for a Proposed round", async () => {
@@ -153,7 +152,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
     const res = await invoke("createPureTrackGroups", req);
 
     expect(res.status).toBe(403);
-    await captureEvidence(".omo/evidence/task-1-cross-club-403.txt", res);
+    await captureEvidence("task-1-cross-club-403.txt", res);
   });
 
   it("scope (403) beats rate-limit (429): forbidden cross-club coord, drained heavy bucket", async () => {
@@ -194,6 +193,6 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
     expect(res.jsonBody).toMatchObject({ error: "Forbidden" });
     const headers = (res.headers ?? {}) as Record<string, string>;
     expect(headers["Retry-After"]).toBeUndefined();
-    await captureEvidence(".omo/evidence/task-6-puretrack-403.txt", res);
+    await captureEvidence("task-6-puretrack-403.txt", res);
   });
 });

@@ -11,12 +11,10 @@
  */
 
 import { randomUUID } from "crypto";
-import { promises as fs } from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
 import type { HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import type { User } from "@bccweb/types";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { writeEvidence } from "../../__tests__/helpers/evidence.js";
 
 // Ensure the mutating function modules register before we look up handlers
 import "../admin.js";
@@ -26,11 +24,6 @@ import { getRegisteredHandler } from "../../__tests__/helpers/setup.js";
 import { writePrivateBlob } from "../../lib/blob.js";
 import { signAccessToken } from "../../lib/authHelpers.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
-
-// Resolve repo root from this file's location: …/apps/api/src/functions/__tests__/
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "..", "..", "..", "..", "..");
-const EVIDENCE_DIR = path.join(REPO_ROOT, ".omo", "evidence");
 
 interface InvokeResult {
   status: number;
@@ -95,8 +88,6 @@ describe("Task 11 mutationRateLimit evidence harness", () => {
   const sequenceHeavy: number[] = [];
 
   afterAll(async () => {
-    await fs.mkdir(EVIDENCE_DIR, { recursive: true });
-
     const standardSummary = [
       "Task 11 — standard-tier burst against updateConfig (PUT /api/manage/config)",
       "Tier: standard (capacity=30, refill=30/min). Expect 30x 200 + at least one 429.",
@@ -105,10 +96,7 @@ describe("Task 11 mutationRateLimit evidence harness", () => {
       "",
       `summary: 200x${sequenceStandard.filter((c) => c === 200).length} 429x${sequenceStandard.filter((c) => c === 429).length}`,
     ].join("\n");
-    await fs.writeFile(
-      path.join(EVIDENCE_DIR, "task-11-standard-burst.txt"),
-      `${standardSummary}\n`,
-    );
+    await writeEvidence("task-11-standard-burst.txt", `${standardSummary}\n`);
 
     const heavySummary = [
       "Task 11 — heavy-tier burst against lockRound (POST /api/rounds/{id}/lock)",
@@ -118,10 +106,7 @@ describe("Task 11 mutationRateLimit evidence harness", () => {
       "",
       `summary: 429x${sequenceHeavy.filter((c) => c === 429).length} non-429x${sequenceHeavy.filter((c) => c !== 429).length}`,
     ].join("\n");
-    await fs.writeFile(
-      path.join(EVIDENCE_DIR, "task-11-heavy-burst.txt"),
-      `${heavySummary}\n`,
-    );
+    await writeEvidence("task-11-heavy-burst.txt", `${heavySummary}\n`);
   });
 
   it("standard tier: 31x PUT updateConfig produces ≥1 429", async () => {
