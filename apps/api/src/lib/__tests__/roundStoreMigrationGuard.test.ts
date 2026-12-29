@@ -51,19 +51,15 @@ function filesMatching(pattern: RegExp): string[] {
 }
 
 describe("round store migration guard (issue #283)", () => {
-  it("(a) round-path literal owners match the shrinking allowlist", () => {
-    // Shrinks to the justified entries (`roundsMutate.ts` create-write) by
-    // batch E.
+  it("(a) round-path literal owners match the settled allowlist", () => {
+    // The round RECORD and its path leaf are excluded above; the only residual
+    // owner is the justified round CREATE write (#288 owns create-before-lease).
     expect(filesMatching(/`rounds\/\$\{/)).toEqual([
-      "functions/brief.ts",
       "functions/roundsMutate.ts",
-      "lib/blob.ts",
-      "lib/puretrackStatus.ts",
-      "lib/signTofly/reflect.ts",
     ]);
   });
 
-  it("(b) private round-loader owners match the shrinking allowlist", () => {
+  it("(b) private round-loader owners match the settled allowlist", () => {
     // The seven non-translator loaders disappear in batch A; the list ends at
     // `roundTransitions.ts`, the executor's error translator.
     expect(
@@ -75,7 +71,7 @@ describe("round store migration guard (issue #283)", () => {
     ]);
   });
 
-  it("(c) round-listing owners match the shrinking allowlist", () => {
+  it("(c) round-listing owners match the settled allowlist", () => {
     // `listBlobsFlat({ prefix: "rounds/" })` is invisible to the round-path
     // regex; `puretrack.ts` is the justified residual entry recorded for #284.
     expect(filesMatching(/prefix:\s*"rounds\/"/)).toEqual([
@@ -83,11 +79,14 @@ describe("round store migration guard (issue #283)", () => {
     ]);
   });
 
-  it("(d) roundPaths.js importers match the shrinking allowlist", () => {
+  it("(d) roundPaths.js importers match the settled allowlist", () => {
     // A literal-only check could be bypassed by importing `roundPath(id)` from
     // the leaf instead of building the template; pin every importer (the record
-    // itself is an OWNER and excluded). The leaf-sharing modules (`lib/blob.ts`,
-    // `lib/puretrackStatus.ts`) are added as the migration reaches them.
-    expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([]);
+    // itself is an OWNER and excluded). `lib/blob.ts` (the joint-lease helper)
+    // and `lib/puretrackStatus.ts` (a recorded #284 residual) share the leaf.
+    expect(filesMatching(/from "[^"]*roundPaths\.js"/)).toEqual([
+      "lib/blob.ts",
+      "lib/puretrackStatus.ts",
+    ]);
   });
 });

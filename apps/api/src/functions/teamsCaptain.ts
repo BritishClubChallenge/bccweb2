@@ -19,16 +19,16 @@ import {
   HttpResponseInit,
   InvocationContext,
 } from "@azure/functions";
-import type { Round, Team } from "@bccweb/types";
+import type { Team } from "@bccweb/types";
 import { isRosterFrozen, rosterFrozenReason } from "@bccweb/types";
 import {
   getCallerIdentity,
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
-import { mutateRoundRetry, readRound } from "../lib/roundRecord.js";
+import { mutateRoundRetry, readRoundOrInternalError } from "../lib/roundRecord.js";
 
 // ─── Handler ──────────────────────────────────────────────────────────────────
 
@@ -50,13 +50,7 @@ async function setTeamCaptain(
 
   if (isCoord && !isAdmin) {
     // Authorization-only pre-read; the leased read below remains authoritative.
-    let authRound: Round;
-    try {
-      authRound = await readRound(id);
-    } catch (err: unknown) {
-      if (isNotFound(err)) throw err;
-      throw new HttpError(500, "INTERNAL");
-    }
+    const authRound = await readRoundOrInternalError(id);
 
     const authTeam = authRound.teams.find((t) => t.id === teamId);
     if (!authTeam) {

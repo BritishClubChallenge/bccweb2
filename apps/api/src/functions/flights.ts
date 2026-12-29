@@ -21,10 +21,10 @@ import {
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { HttpError, withErrorHandler } from "../lib/http.js";
 import { canManageRound, isCoord } from "../lib/roundAuth.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
-import { mutateRound, readRound } from "../lib/roundRecord.js";
+import { mutateRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
 
@@ -130,13 +130,7 @@ async function logFlight(
   }
 
   if (!isPilotSelf) {
-    let round: Round;
-    try {
-      round = await readRound(roundId);
-    } catch (err: unknown) {
-      if (isNotFound(err)) throw err;
-      throw new HttpError(500, "INTERNAL");
-    }
+    const round = await readRoundOrInternalError(roundId);
     if (!canManageRound(caller, round)) {
       return forbiddenResponse("You can only log flights for yourself");
     }
@@ -200,13 +194,7 @@ async function updateFlight(
   const body = (await req.json()) as Partial<Omit<Flight, "id" | "score" | "wingFactor">>;
 
   // Pre-read the round to find the flight's owner slot and scope auth.
-  let round: Round;
-  try {
-    round = await readRound(roundId);
-  } catch (err: unknown) {
-    if (isNotFound(err)) throw err;
-    throw new HttpError(500, "INTERNAL");
-  }
+  const round = await readRoundOrInternalError(roundId);
 
   const ownerSlot = findSlotByFlight(round, flightId);
   if (!ownerSlot) throw new HttpError(404, "NOT_FOUND", "Flight not found");
@@ -272,13 +260,7 @@ async function deleteFlight(
     throw new HttpError(400, "MISSING_IDS", "Missing round or flight id");
   }
 
-  let round: Round;
-  try {
-    round = await readRound(roundId);
-  } catch (err: unknown) {
-    if (isNotFound(err)) throw err;
-    throw new HttpError(500, "INTERNAL");
-  }
+  const round = await readRoundOrInternalError(roundId);
   if (!canManageRound(caller, round)) return forbiddenResponse();
   await mutationRateLimit(req, caller, "deleteFlight", "flights");
 

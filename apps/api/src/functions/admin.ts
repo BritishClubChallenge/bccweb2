@@ -18,7 +18,7 @@ import {
 } from "@azure/functions";
 import { createHash, randomUUID } from "node:crypto";
 import type { ContainerClient } from "@azure/storage-blob";
-import type { AdminUserView, Config, Pilot, PilotEmailIndex, PilotSummary, Round, User } from "@bccweb/types";
+import type { AdminUserView, Config, Pilot, PilotEmailIndex, PilotSummary, User } from "@bccweb/types";
 import { AuthCredentialSchema, ConfigPatchSchema, ConfigSchema, PilotSchema, PilotSummarySchema, UserSchema, UuidIdSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import {
@@ -39,10 +39,10 @@ import {
 } from "../lib/auth.js";
 import { createVerificationToken, sendVerificationEmail } from "../lib/authHelpers.js";
 import { assertNotLastAdmin, withAccountMutationLock } from "../lib/accountMutation.js";
-import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
+import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
-import { readRound } from "../lib/roundRecord.js";
+import { readRoundOrInternalError } from "../lib/roundRecord.js";
 import { getBlobServiceClient } from "../lib/storageClients.js";
 
 // ─── Auth helper ──────────────────────────────────────────────────────────────
@@ -156,13 +156,7 @@ async function recomputeRound(
   const id = req.params["id"];
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
-  let round: Round;
-  try {
-    round = await readRound(id);
-  } catch (err: unknown) {
-    if (isNotFound(err)) throw err;
-    throw new HttpError(500, "INTERNAL");
-  }
+  const round = await readRoundOrInternalError(id);
 
   // Refresh the round's index entry
   await updateRoundsIndex(round);

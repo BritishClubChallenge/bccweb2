@@ -18,7 +18,7 @@ import type { RoundView } from "@bccweb/types";
 import { canManageRound, redactRoundSnapshots } from "../lib/roundAuth.js";
 import { computeRoundGateState } from "../lib/roundGateState.js";
 import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
-import { readRound } from "../lib/roundRecord.js";
+import { readRoundOrInternalError } from "../lib/roundRecord.js";
 
 const RoundsIndexSchema = z.array(RoundSummarySchema);
 
@@ -60,7 +60,7 @@ async function getRoundById(
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
   try {
-    const round = await readRound(id);
+    const round = await readRoundOrInternalError(id);
     // Snapshot PII (medical/emergency/contact) is manager-only; others get it
     // stripped and receive the bare round (no gate state).
     if (!canManageRound(caller, round)) {

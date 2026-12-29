@@ -16,6 +16,7 @@ import {
 import { readJson, writePrivateJson } from "./blobJson.js";
 import type { PureTrackRoundResult } from "./puretrack.js";
 import type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
+import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
 export type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
@@ -38,13 +39,13 @@ export async function setPureTrackStatus(
   status: PureTrackStatus,
   opts: SetPureTrackStatusOptions = {},
 ): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
-  const roundPath = `rounds/${roundId}.json`;
+  const path = roundPath(roundId);
 
-  return withPrivateLease(roundPath, async (leaseId) => {
+  return withPrivateLease(path, async (leaseId) => {
     const round: Round = await readJson(
-      getPrivateBlobClient(roundPath),
+      getPrivateBlobClient(path),
       RoundSchema,
-      roundPath,
+      path,
     );
     const previousStatus = round.pureTrack?.status;
 
@@ -69,7 +70,7 @@ export async function setPureTrackStatus(
         updatedAt: new Date().toISOString(),
         ...(opts.requestedBy === undefined ? {} : { requestedBy: opts.requestedBy }),
       };
-      await writePrivateJson(roundPath, RoundSchema, round, leaseId);
+      await writePrivateJson(path, RoundSchema, round, leaseId);
       return statusResult(true, previousStatus);
     }
 
@@ -106,7 +107,7 @@ export async function setPureTrackStatus(
     } else {
       round.pureTrack.error = pureTrackError;
     }
-    await writePrivateJson(roundPath, RoundSchema, round, leaseId);
+    await writePrivateJson(path, RoundSchema, round, leaseId);
     return statusResult(true, previousStatus);
   });
 }
@@ -117,12 +118,12 @@ export async function commitPureTrackReady(
   ownerToken: string,
   result: PureTrackRoundResult | null,
 ): Promise<{ committed: boolean }> {
-  const roundPath = `rounds/${roundId}.json`;
-  const committed = await withPrivateLease(roundPath, async (leaseId) => {
+  const path = roundPath(roundId);
+  const committed = await withPrivateLease(path, async (leaseId) => {
     const round: Round = await readJson(
-      getPrivateBlobClient(roundPath),
+      getPrivateBlobClient(path),
       RoundSchema,
-      roundPath,
+      path,
     );
     if (
       round.pureTrack?.attemptId !== attemptId ||
@@ -140,7 +141,7 @@ export async function commitPureTrackReady(
       updatedAt: new Date().toISOString(),
     };
     delete round.pureTrack.error;
-    await writePrivateJson(roundPath, RoundSchema, round, leaseId);
+    await writePrivateJson(path, RoundSchema, round, leaseId);
     return true;
   });
   return { committed };
@@ -150,30 +151,30 @@ export async function mutatePureTrackEchoes(
   roundId: string,
   mutation: PureTrackEchoMutation,
 ): Promise<boolean> {
-  const roundPath = `rounds/${roundId}.json`;
-  const briefPath = `round-briefs/${roundId}.json`;
-  await ensureBriefExists(briefPath, roundId);
+  const path = roundPath(roundId);
+  const bPath = briefPath(roundId);
+  await ensureBriefExists(bPath, roundId);
 
   return withRoundAndBriefLease(roundId, async (roundLeaseId, briefLeaseId) => {
     const originalRound: Round = await readJson(
-      getPrivateBlobClient(roundPath),
+      getPrivateBlobClient(path),
       RoundSchema,
-      roundPath,
+      path,
     );
     const originalBrief: RoundBrief = await readJson(
-      getPrivateBlobClient(briefPath),
+      getPrivateBlobClient(bPath),
       BriefSchema,
-      briefPath,
+      bPath,
     );
-    const briefClient = getPrivateBlockBlobClient(briefPath);
+    const briefClient = getPrivateBlockBlobClient(bPath);
     const originalBriefBytes = await briefClient.downloadToBuffer();
     const round = structuredClone(originalRound);
     const brief = structuredClone(originalBrief);
     if (!(await mutation({ round, brief }))) return false;
 
-    await writePrivateJson(briefPath, BriefSchema, brief, briefLeaseId);
+    await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
     try {
-      await writePrivateJson(roundPath, RoundSchema, round, roundLeaseId);
+      await writePrivateJson(path, RoundSchema, round, roundLeaseId);
     } catch (roundWriteError: unknown) {
       await briefClient.upload(originalBriefBytes, originalBriefBytes.length, {
         blobHTTPHeaders: { blobContentType: "application/json" },
@@ -230,7 +231,7 @@ function applyPureTrackResult(
   }
 }
 
-async function ensureBriefExists(briefPath: string, roundId: string): Promise<void> {
+async function ensureBriefExists(bPath: string, roundId: string): Promise<void> {
   const placeholder: RoundBrief = {
     roundId,
     generatedAt: new Date().toISOString(),
@@ -240,7 +241,7 @@ async function ensureBriefExists(briefPath: string, roundId: string): Promise<vo
   };
   try {
     await writePrivateJson<RoundBrief>(
-      briefPath,
+      bPath,
       BriefSchema,
       placeholder,
       undefined,
