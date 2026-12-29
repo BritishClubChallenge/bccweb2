@@ -28,6 +28,7 @@ import { resetBlobSingletons } from "../../lib/blob.js";
 // explicit allowlist (by basename) so a new file is provisioned by default.
 const SKIP_AZURITE = new Set([
   "storageClients.test.ts",
+  "azuriteGlobalSetup.test.ts",
   "blob.singleton.test.ts",
   "blob.ensureIndex.test.ts",
   "blob.leaseRenewing.test.ts",
