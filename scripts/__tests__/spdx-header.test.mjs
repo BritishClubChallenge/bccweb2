@@ -99,6 +99,8 @@ test("isInScope: null for excluded / unlisted paths", () => {
     "x.d.mts",
     "x.d.cts",
     "host.json",
+    ".mise/locks/npm-typescript-language-server/5.3.0/aube-lock.yaml",
+    ".mise/locks/npm-typescript-language-server/5.3.0/package.json",
     "README.md",
     "apps/web/index.html",
     ".github/FUNDING.yml",

@@ -4,6 +4,11 @@
 node = "24.16.0"
 terraform = "1"
 azure-functions-core-tools = "4.12.0"
+# No mise registry entry, so the npm backend is declared explicitly. This puts an
+# executable on PATH (a mise shim) instead of relying on node_modules/.bin, and
+# Renovate's mise manager keeps it current. `mise lock` writes its dependency
+# sidecar under .mise/locks/ (pinned by digest in mise.lock) — commit that too.
+"npm:typescript-language-server" = "5.3.0"
 
 [settings]
 experimental = true

@@ -101,6 +101,10 @@ export function isInScope(relPath) {
   // them) and match the `.hcl` rule below, so exclude them by basename before
   // the allowlist. Matches at any depth (iac/, iac/bootstrap/, modules/...).
   if (relPath.slice(relPath.lastIndexOf("/") + 1) === ".terraform.lock.hcl") return null;
+  // mise's lock dependency sidecars are generated/tool-managed (`mise lock`
+  // rewrites them, and mise.lock pins them by digest) and land under
+  // .mise/locks/ — exclude the whole tree, not just the YAML inside it.
+  if (relPath.startsWith(".mise/locks/")) return null;
 
   // 2. Positive allowlist — longest suffix wins.
   for (const [suffix, style] of SUFFIX_STYLES) {

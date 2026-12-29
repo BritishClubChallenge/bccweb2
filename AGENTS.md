@@ -80,7 +80,10 @@ which also maintains the committed [`mise.lock`](mise.lock) — something Depend
 not touch. `[settings] lockfile = true` keeps the lock current on `mise install`, and
 `jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
 exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
-result.
+result. Tools with no mise registry entry are declared with an explicit backend, e.g.
+`"npm:typescript-language-server" = "5.3.0"`, which puts an executable on `PATH` (a mise
+shim) rather than only in `node_modules/.bin`; `mise lock` writes their dependency
+sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.lock`.
 
 ## Build / Test / Dev
 
@@ -154,7 +157,7 @@ The bespoke, zero-dependency checker `scripts/spdx-header.mjs` enumerates tracke
 - **New file?** Run `npm run license:fix` to stamp or upgrade in place (idempotent). `npm run license:check` just verifies. `npm run license:test` runs the checker's own node:test suite.
 - **Enforcement is PRESENCE-ONLY**: requires the "British Club Challenge authors" copyright line and the `MPL-2.0` licence line; the year is informational and never policed.
 - **Scope**: `apps/**`, `packages/**`, `iac/**`, `scripts/**` (including the standalone `scripts/migrate/` package — the gate reaches past eslint's ignore of it) + root config files.
-- **Out of scope** (never stamped): JSON/`.jsonc` (no comment syntax — `.json5` **is** stamped, because it supports `//` comments), Markdown, declaration files (`*.d.ts`/`*.d.mts`/`*.d.cts`), generated lockfiles (`mise.lock`, `.terraform.lock.hcl`), `apps/web/index.html`, `.github/FUNDING.yml`, and anything gitignored.
+- **Out of scope** (never stamped): JSON/`.jsonc` (no comment syntax — `.json5` **is** stamped, because it supports `//` comments), Markdown, declaration files (`*.d.ts`/`*.d.mts`/`*.d.cts`), generated lockfiles (`mise.lock`, `.terraform.lock.hcl`, `.mise/locks/**`), `apps/web/index.html`, `.github/FUNDING.yml`, and anything gitignored.
 
 ## TypeScript Quirks
 
