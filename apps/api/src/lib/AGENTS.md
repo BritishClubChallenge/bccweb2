@@ -193,10 +193,10 @@ don't re-read the source.
 - Two read primitives. `readBrief(id)` throws (a missing blob stays a storage 404) for the
   in-lease reads that depend on it (`roundRecord`'s `readRoundAndBrief` via
   `readBriefForLease(id)` = `readBrief`, and the PDF worker). `readBriefOrNull(id)` maps a
-  storage 404 to `null` and rethrows anything else. Handlers that answer `500 INTERNAL`
-  on a non-404 read fault keep that mapping at their own site
-  (`functions/brief.ts` and `functions/roundsMutate.ts` each have a local
-  `readBriefOrInternalError`).
+  storage 404 to `null` and rethrows anything else. `readBriefOrInternalError(id)` is the
+  handler-side variant that answers `500 INTERNAL` on any non-404 read fault — the
+  mapping preserved from before the split, used by `functions/brief.ts` and the
+  brief-complete/lock gates in `functions/roundsMutate.ts`.
 - `writeBrief(id, brief, leaseId?)` is the leased write; `buildInitialBrief(round, times?)`
   is the pure seed builder (reads the site for `guideUrl`), `createBriefFromRound(round,
   times?)` adds the create-only CAS write (`ifNoneMatch:"*"`, 409/412 = no-op), and

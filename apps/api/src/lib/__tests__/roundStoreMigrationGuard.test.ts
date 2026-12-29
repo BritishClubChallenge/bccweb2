@@ -149,12 +149,12 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
   });
 
   it("(f) brief-blob reads are owned by lib/roundBrief.ts", () => {
-    // Every round-brief read funnels through the brief module's two read
+    // Every round-brief read funnels through the brief module's read
     // primitives; a `readJson` of a BriefSchema blob anywhere else is a new
-    // brief read that bypassed it. The pattern allows one level of nested call
-    // in the client argument (`getPrivateBlobClient(path)`) and any newline.
+    // brief read that bypassed it. The pattern spans newlines and arbitrary
+    // argument nesting (a client argument can itself call a path builder).
     expect(
-      filesMatching(/readJson\((?:[^()]|\([^()]*\))*BriefSchema/),
+      filesMatching(/readJson\([^;]*?BriefSchema/s),
     ).toEqual(["lib/roundBrief.ts"]);
   });
 });

@@ -82,7 +82,7 @@ import {
   createBriefFromRound,
   freezeBrief,
   mergeBriefForLock,
-  readBriefOrNull,
+  readBriefOrInternalError,
   requireBriefForFreeze,
 } from "../lib/roundBrief.js";
 import { readRoundSignatureLedger, type SignToFlyResolution, type SignatureLedgerView } from "../lib/signTofly/resolution.js";
@@ -556,19 +556,6 @@ function reopenBrief(
 }
 
 // ─── POST /api/rounds/{id}/lock ───────────────────────────────────────────────
-
-/**
- * The pre-lease brief read: absence is `null`, any other storage failure is the
- * `500 INTERNAL` the brief-complete and lock gates answer with (P1 — pinned by
- * `lockRoundTransition` c3).
- */
-async function readBriefOrInternalError(id: string): Promise<RoundBrief | null> {
-  try {
-    return await readBriefOrNull(id);
-  } catch {
-    throw new HttpError(500, "INTERNAL");
-  }
-}
 
 // Load pilot snapshots in parallel (outside the lease — avoids 30s timeout)
 async function loadLockSnapshots(round: Round): Promise<Map<string, PilotSnapshot>> {

@@ -29,7 +29,7 @@ import { readRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";
 import { setBriefPdfStatus } from "../lib/briefPdf.js";
-import { createBriefFromRound, readBriefOrNull, writeBrief } from "../lib/roundBrief.js";
+import { createBriefFromRound, readBriefOrInternalError, writeBrief } from "../lib/roundBrief.js";
 import {
   briefImagePath,
   briefImagePrefix,
@@ -63,18 +63,6 @@ function matchesMagicBytes(fileType: string, buffer: Buffer): boolean {
   }
 
   return false;
-}
-
-/**
- * Handler-side brief read: a non-404 storage failure answers 500 INTERNAL
- * (P2 — unchanged from the private helper this replaces).
- */
-async function readBriefOrInternalError(id: string): Promise<RoundBrief | null> {
-  try {
-    return await readBriefOrNull(id);
-  } catch {
-    throw new HttpError(500, "INTERNAL");
-  }
 }
 
 async function assertCanViewRound(
@@ -390,13 +378,6 @@ async function regenerateRoundBriefPdf(
 
 // ─── POST /api/rounds/{id}/brief/images ───────────────────────────────────────
 
-// CAS create-only so withRoundAndBriefLease has a blob to lease; a concurrent
-// first-upload that already created it 409/412s, swallowed as a no-op (R3).
-async function ensureBriefExists(id: string, round: Round): Promise<void> {
-  if (await readBriefOrInternalError(id)) return;
-  await createBriefFromRound(round);
-}
-
 async function uploadBriefImage(
   req: HttpRequest,
   _ctx: InvocationContext
@@ -438,7 +419,7 @@ async function uploadBriefImage(
   const ext = file.type === "image/png" ? "png" : "jpg";
 
   // Early freeze guard (F4): mirror the under-lease B3 re-check on the already-
-  // read unleased status BEFORE ensureBriefExists, so a frozen/locked round
+  // read unleased status BEFORE the lazy-create, so a frozen/locked round
   // never gains a side-effect brief blob. The under-lease gate below remains
   // authoritative for the freeze-race — this only fails fast pre-create.
   if (round.status !== "Proposed" && round.status !== "Confirmed") {
@@ -449,7 +430,9 @@ async function uploadBriefImage(
     );
   }
 
-  await ensureBriefExists(id, round);
+  // CAS create-only so withRoundAndBriefLease has a blob to lease; a concurrent
+  // first-upload that already created it 409/412s, swallowed as a no-op (R3).
+  if (!(await readBriefOrInternalError(id))) await createBriefFromRound(round);
 
   const savedPath = await withRoundAndBriefLease(id, async (_roundLeaseId, briefLeaseId) => {
     // B3: re-read the round status UNDER the round lease and reject any frozen /

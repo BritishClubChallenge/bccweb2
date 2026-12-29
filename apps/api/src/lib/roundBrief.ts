@@ -97,6 +97,19 @@ export async function readBriefOrNull(id: string): Promise<RoundBrief | null> {
   }
 }
 
+/**
+ * Handler-side brief read: a missing brief is `null`, and any non-404 storage
+ * failure answers `500 INTERNAL` — the mapping the brief endpoints and the
+ * brief-complete/lock gates have always used (preserved, see P1/P2).
+ */
+export async function readBriefOrInternalError(id: string): Promise<RoundBrief | null> {
+  try {
+    return await readBriefOrNull(id);
+  } catch {
+    throw new HttpError(500, "INTERNAL");
+  }
+}
+
 /** The in-lease brief read (roundRecord, puretrackStatus): storage errors propagate. */
 export function readBriefForLease(id: string): Promise<RoundBrief> {
   return readBrief(id);
