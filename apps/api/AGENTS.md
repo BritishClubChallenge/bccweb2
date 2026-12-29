@@ -69,8 +69,10 @@ Terraform sets deployed `APP_URL` from the required `app_url` input. Copy the ex
 Vitest ([vitest.config.ts](vitest.config.ts)):
 
 - **Per-file Azurite containers**: each test file gets its own `test-data-<rand>` /
-  `test-priv-<rand>`, deleted in `afterAll`; stale `test-*` (>1h) are swept from
-  `127.0.0.1` only. Isolation must NOT rely on fresh-worker-per-file —
+  `test-priv-<rand>`, deleted in `afterAll`. Stale `test-*` (>1h) are swept once per
+  run by `helpers/azuriteGlobalSetup.ts` (`globalSetup`, `127.0.0.1` only); files that
+  fully mock the storage SDK opt out of container provisioning via the allowlist in
+  `helpers/azurite.ts`. Isolation must NOT rely on fresh-worker-per-file —
   `helpers/setup.ts` calls `resetBlobSingletons()` before container creation (contains
   blast radius: a file crashing mid-lease can't stall the next behind a 30s lease
   timeout). Test entrypoints own a fresh in-memory Azurite via
