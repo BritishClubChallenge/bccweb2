@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, test, vi } from "vitest";
 import type { HttpRequest, InvocationContext } from "@azure/functions";
-import { BlobShapeError, HttpError, shortErrorMessage, withErrorHandler } from "../http.js";
+import {
+  BlobShapeError,
+  HttpError,
+  httpStatus,
+  isNotFound,
+  shortErrorMessage,
+  withErrorHandler,
+} from "../http.js";
 
 function makeCtx(): InvocationContext {
   return {
@@ -158,5 +165,31 @@ describe("withErrorHandler", () => {
       detail: "d",
       extra: 1,
     });
+  });
+});
+
+describe("httpStatus / isNotFound", () => {
+  test("reads HttpError.status", () => {
+    expect(httpStatus(new HttpError(404, "NOT_FOUND", "Round not found"))).toBe(404);
+    expect(isNotFound(new HttpError(404, "NOT_FOUND", "Round not found"))).toBe(true);
+    expect(httpStatus(new HttpError(503, "INTERNAL"))).toBe(503);
+    expect(isNotFound(new HttpError(409, "CONFLICT"))).toBe(false);
+  });
+
+  test("reads a raw storage statusCode", () => {
+    expect(httpStatus({ statusCode: 404 })).toBe(404);
+    expect(isNotFound({ statusCode: 404 })).toBe(true);
+    expect(httpStatus({ statusCode: 412 })).toBe(412);
+    expect(isNotFound({ statusCode: 503 })).toBe(false);
+  });
+
+  test("returns undefined / false for anything without a numeric status", () => {
+    expect(httpStatus(null)).toBeUndefined();
+    expect(httpStatus(undefined)).toBeUndefined();
+    expect(httpStatus("404")).toBeUndefined();
+    expect(httpStatus({ statusCode: "404" })).toBeUndefined();
+    expect(httpStatus(new Error("boom"))).toBeUndefined();
+    expect(isNotFound(new Error("boom"))).toBe(false);
+    expect(isNotFound(null)).toBe(false);
   });
 });

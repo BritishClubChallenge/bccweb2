@@ -58,7 +58,12 @@ function translateMissingRound(err: unknown): never {
   throw err;
 }
 
-/** A committed mutation: the round object that was written (the same instance the step received) and the step's result. */
+/**
+ * A round mutation: `round` is the instance the step received (the same object
+ * the operation writes back when it commits) and `result` is the step's return
+ * value. When a `commit` predicate returned `false`, `round` still holds the
+ * step's in-memory edits but was **not** persisted.
+ */
 export interface RoundMutation<T> {
   readonly round: Round;
   readonly result: T;
