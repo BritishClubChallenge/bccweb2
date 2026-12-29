@@ -93,7 +93,16 @@ export function RoundWorkflowActions({
               {actionBusy === presentation.label ? "Working…" : presentation.label}
             </button>
             {failure !== null && (
-              <div id={`round-gate-${action}`} style={{ flexBasis: "100%" }}>
+              // Bound the potentially-hundreds-of-slots list so it cannot push
+              // the sibling actions and pilot controls off the page; the region
+              // is focusable so it stays keyboard-scrollable.
+              <div
+                id={`round-gate-${action}`}
+                role="region"
+                aria-label={`Blocking slots for ${presentation.label}`}
+                tabIndex={0}
+                style={{ flexBasis: "100%", maxHeight: "12rem", overflowY: "auto" }}
+              >
                 <RoundGateFailureNotice failure={failure} pilotsIndex={pilotsIndex ?? null} />
               </div>
             )}

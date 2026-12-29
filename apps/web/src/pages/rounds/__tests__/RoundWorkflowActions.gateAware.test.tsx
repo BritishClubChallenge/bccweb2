@@ -127,6 +127,8 @@ describe("RoundWorkflowActions gate-aware buttons", () => {
     expect(id).toBe("round-gate-lock");
     const notice = document.getElementById(id!);
     expect(notice).not.toBeNull();
+    expect(notice).toHaveAttribute("role", "region");
+    expect(notice).toHaveAttribute("tabindex", "0");
     expect(notice).toHaveTextContent(
       "Cannot lock this round: every pilot must sign to fly first.",
     );
