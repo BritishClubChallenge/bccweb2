@@ -1,0 +1,12 @@
+{
+  "name": "mise-npm-install",
+  "private": true,
+  "aube": {
+    "allowBuilds": {
+      "azure-functions-core-tools": true
+    }
+  },
+  "dependencies": {
+    "azure-functions-core-tools": "4.12.0"
+  }
+}

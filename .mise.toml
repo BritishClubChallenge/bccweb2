@@ -4,20 +4,25 @@
 # reviewable PR per bump (see AGENTS.md "Dependency management") instead of silently
 # resolving a newer version at install time.
 [tools]
-node = "24.16.0"
+node = "24.24.0"
 # Pinned separately even though Node bundles an npm: it makes the version we
 # actually run visible and gives Renovate something to track, instead of npm
-# moving only when Node's bundle does. Currently the same version Node 24.16.0
+# moving only when Node's bundle does. Currently the same version Node 24.24.0
 # ships, so this changes nothing in practice. package.json's engines.npm pins the
 # same version; the two are grouped in .github/renovate.json5 so a bump cannot
 # leave them disagreeing under engine-strict.
-"npm:npm" = "11.13.0"
+"npm:npm" = "11.21.3"
 terraform = "1.17.3"
-# Renovate cannot resolve this one: mise maps it to the vfox plugin
-# `jdx/vfox-azure-functions-core-tools`, and Renovate's mise manager does not support
-# vfox/asdf plugin paths (it skips it as `unsupported-datasource`). Bump this pin by
-# hand, then run `mise lock`.
-azure-functions-core-tools = "4.12.0"
+# Declared with the npm backend instead of the default vfox plugin
+# (`jdx/vfox-azure-functions-core-tools`), which Renovate's mise manager cannot
+# resolve (`unsupported-datasource`). The npm package's postinstall downloads the
+# platform binary from Azure's CDN into its own bin/ — allow_builds approves only
+# that package's lifecycle script (mise skips dependency scripts by default), so the
+# `func` shim works. Its extract-zip 2.0.1 dependency silently stops after the first
+# entry on some Node releases (24.16.0 and 26.13.1 were both seen broken), leaving
+# `func` missing — re-verify `func --version` whenever the Node pin moves. mise.lock
+# pins the npm package and its dependency graph, not the CDN-downloaded binary.
+"npm:azure-functions-core-tools" = { version = "4.12.0", allow_builds = ["azure-functions-core-tools"] }
 # No mise registry entry, so the npm backend is declared explicitly. This puts an
 # executable on PATH (a mise shim) instead of relying on node_modules/.bin, and
 # Renovate's mise manager keeps it current. `mise lock` writes its dependency

@@ -36,11 +36,11 @@ first. `make clean` deletes `dist/` + `*.tsbuildinfo` (stops stale incremental b
 
 ## Toolchain (pinned in `.mise.toml`)
 
-Node 24.16.0, Terraform 1.17.3 (`.mise.toml`; all `iac/` roots/modules pin
+Node 24.24.0, Terraform 1.17.3 (`.mise.toml`; all `iac/` roots/modules pin
 `required_version = "~> 1.11"`; Terraform is provisioned by mise in CI via the
 `./.github/actions/setup-node-mise` composite — there is no `hashicorp/setup-terraform`
 step anywhere in this repo), `azure-functions-core-tools`
-4.12.0, npm 11.13.0 (pinned explicitly rather than inherited from Node's bundle, so the
+4.12.0, npm 11.21.3 (pinned explicitly rather than inherited from Node's bundle, so the
 version we actually run is visible and Renovate can track it). Every `.mise.toml` tool is
 an **exact pin** (matching `.npmrc`'s `save-exact`), so each bump is a reviewable PR.
 `mise install` brings them up, and `mise.lock` records the resolved versions with
@@ -116,9 +116,13 @@ own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips
 
 mise-managed tools ([`.mise.toml`](.mise.toml)) are updated by Renovate's `mise` manager,
 which also maintains the committed [`mise.lock`](mise.lock) — something Dependabot could
-not touch. `azure-functions-core-tools` is the exception: mise resolves it to a vfox
-plugin path, which Renovate cannot read (it skips it as `unsupported-datasource`), so
-bump that pin by hand and re-run `mise lock`. `[settings] lockfile = true` keeps the lock current on `mise install`, and
+not touch. `azure-functions-core-tools` uses the npm backend (not the default vfox
+plugin, which Renovate cannot read: `unsupported-datasource`) with `allow_builds` for
+its own postinstall, which downloads the platform binary (mise.lock pins the npm
+package and dependency graph, not the binary checksum). That postinstall depends on
+`extract-zip`, which silently truncates on some Node releases (24.16.0 and 26.13.1
+were both seen broken) — hence the Node 24.24.0 pin; re-verify `func --version`
+whenever the Node pin moves. `[settings] lockfile = true` keeps the lock current on `mise install`, and
 `jdx/mise-action` adds `--locked` automatically once `mise.lock` exists, so CI installs
 exactly the locked versions. After editing `[tools]`, run `mise lock` and commit the
 result. Tools with no mise registry entry are declared with an explicit backend, e.g.
