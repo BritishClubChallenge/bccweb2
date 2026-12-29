@@ -70,7 +70,10 @@ Three `GITHUB_TOKEN` consequences are load-bearing, and each is commented at its
   dispatch — neither reads PR context.
 - It cannot carry the `workflows` permission, so Renovate cannot push changes under
   `.github/workflows/**`; those action pins are excluded and bumped by hand. Composite
-  actions in `.github/actions/**` stay managed.
+  actions in `.github/actions/**` stay managed. The Renovate container is therefore
+  tagged `:45` — floating within the major, so it stays current on its own — rather
+  than pinned by digest, because Renovate could not bump its own pin either. The
+  container major and the `renovatebot/github-action` SHA are hand-bumped together.
 - It cannot read Dependabot alerts, so `osvVulnerabilityAlerts` is the security-PR source.
 
 Renovate's control surface is the `Dependency Dashboard` issue (`:dependencyDashboard`,

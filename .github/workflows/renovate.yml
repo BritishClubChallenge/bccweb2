@@ -69,9 +69,13 @@ jobs:
           RENOVATE_CUSTOM_ENV_VARIABLES: '{"npm_config_engine_strict":"false"}'
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          # Pinned by digest: the action's default is a moving major tag, and
-          # this container holds a contents-write token.
-          renovate-image: ghcr.io/renovatebot/renovate:45.57.3@sha256:d45927a3c39596a607d78a758bbf3aaa65689d1e7f9da6dd7782e3361c320cf9
+          # Floating within the major on purpose. Renovate cannot bump its own
+          # image here: that means writing .github/workflows/**, which GITHUB_TOKEN
+          # cannot do (see note 2 above), so a digest pin would be hand-bumped
+          # forever. `45` still needs a deliberate bump per major — which lands
+          # with the action SHA below, hand-bumped for the same reason. Use
+          # `:latest` instead to also take majors unreviewed; see AGENTS.md.
+          renovate-image: ghcr.io/renovatebot/renovate:45
 
       # See note 1 at the top. Skip a branch whose head commit already has a
       # green Tests run, so a settled pull request is not re-dispatched every
