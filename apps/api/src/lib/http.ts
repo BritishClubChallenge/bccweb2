@@ -46,6 +46,27 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * The single seam between `HttpError.status` and the raw storage
+ * `RestError.statusCode`: resolve whichever numeric status a thrown value
+ * carries, or `undefined` when it carries none. Read sites should call this
+ * (or `isNotFound`) rather than duck-typing `statusCode`, because a missing
+ * round thrown by the round record is an `HttpError` (`.status`).
+ */
+export function httpStatus(err: unknown): number | undefined {
+  if (err instanceof HttpError) return err.status;
+  if (typeof err === "object" && err !== null) {
+    const statusCode = (err as { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === "number") return statusCode;
+  }
+  return undefined;
+}
+
+/** True when `err` carries an HTTP 404 status in either error shape. */
+export function isNotFound(err: unknown): boolean {
+  return httpStatus(err) === 404;
+}
+
 const RESERVED_ERROR_BODY_KEYS = new Set(["error", "code", "requestId", "detail"]);
 
 export type HttpHandler = (
