@@ -36,12 +36,14 @@ first. `make clean` deletes `dist/` + `*.tsbuildinfo` (stops stale incremental b
 
 ## Toolchain (pinned in `.mise.toml`)
 
-Node 24.16.0, Terraform `1` (`.mise.toml`; all `iac/` roots/modules pin
+Node 24.16.0, Terraform 1.17.3 (`.mise.toml`; all `iac/` roots/modules pin
 `required_version = "~> 1.11"`; Terraform is provisioned by mise in CI via the
 `./.github/actions/setup-node-mise` composite — there is no `hashicorp/setup-terraform`
 step anywhere in this repo), `azure-functions-core-tools`
-4.12.0, npm 11 (ships with Node 24). `mise install` brings these up; `mise.lock` records
-the resolved versions and CI installs them `--locked`.
+4.12.0, npm 11 (ships with Node 24). Every `.mise.toml` tool is an **exact pin**
+(matching `.npmrc`'s `save-exact`), so each bump is a reviewable PR. `mise install`
+brings them up, and `mise.lock` records the resolved versions with checksums, so CI
+installs them `--locked`.
 
 ## Dependency management
 

@@ -1,8 +1,11 @@
 # SPDX-FileCopyrightText: 2026 British Club Challenge authors
 # SPDX-License-Identifier: MPL-2.0
+# Every tool is an exact pin, matching .npmrc's save-exact policy: Renovate raises a
+# reviewable PR per bump (see AGENTS.md "Dependency management") instead of silently
+# resolving a newer version at install time.
 [tools]
 node = "24.16.0"
-terraform = "1"
+terraform = "1.17.3"
 azure-functions-core-tools = "4.12.0"
 # No mise registry entry, so the npm backend is declared explicitly. This puts an
 # executable on PATH (a mise shim) instead of relying on node_modules/.bin, and
@@ -13,6 +16,6 @@ azure-functions-core-tools = "4.12.0"
 [settings]
 experimental = true
 # Keep the committed mise.lock in step with the [tools] pins above. `mise install`
-# (and `jdx/mise-action`, which adds --locked once mise.lock exists) then resolves
-# the exact versions recorded there instead of re-resolving the ranges.
+# (and `jdx/mise-action`, which adds --locked once mise.lock exists) then installs
+# exactly what the lock records, checksums included.
 lockfile = true
