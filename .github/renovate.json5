@@ -4,8 +4,10 @@
 // Renovate — dependency updates for the whole workspace graph.
 // Replaced Dependabot; see AGENTS.md "Dependency management".
 //
-// Renovate is a GitHub App: it must be installed on the BritishClubChallenge org
-// (https://github.com/apps/renovate) before this file does anything at all.
+// Run by .github/workflows/renovate.yml, which mints a short-lived token for a private
+// GitHub App owned by the org, exchanging the workflow's OIDC token for it (workload
+// federation). The hosted Renovate App must NOT also be installed on this repo. Read the
+// header of that workflow before editing either.
 //
 // Schedule: `schedule:quarterly` is `* * 1 */3 *` — the 1st of Jan/Apr/Jul/Oct,
 // the cadence the old .github/dependabot.yml used. The window is a floor, not a
@@ -30,6 +32,10 @@
   ],
 
   timezone: "Europe/London",
+
+  // A second source of security PRs, alongside the App's Dependabot-alert read.
+  // These are raised immediately, outside the quarterly window.
+  osvVulnerabilityAlerts: true,
 
   // `build(deps): bump …` / `ci(deps): bump …`, matching the repo's history.
   // config:recommended would otherwise default to `chore` / `fix`.

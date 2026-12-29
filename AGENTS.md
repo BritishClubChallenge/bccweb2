@@ -54,26 +54,44 @@ symlinking, drifts versions). [`.npmrc`](.npmrc): `engine-strict` + `save-exact`
 (no-caret).
 
 Dependency updates run through **Renovate**, configured in
-[`renovate.json5`](renovate.json5) and validated with
-`npx --yes --package renovate renovate-config-validator`. Renovate is a GitHub App and must be installed
-on the org — without it the config is inert. Its control surface is the
-`Dependency Dashboard` issue (`:dependencyDashboard`, pulled in by
-`config:recommended`): it lists every pending update and lets you trigger any one
-immediately, on top of the quarterly schedule (`schedule:quarterly` = `* * 1 */3 *` =
-the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates are opt-in**
-via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
+[`.github/renovate.json5`](.github/renovate.json5) and run by
+[`.github/workflows/renovate.yml`](.github/workflows/renovate.yml) on weekdays. It is
+**self-hosted**: the job mints a short-lived token for a private GitHub App owned by the
+org, exchanging this workflow's OIDC token for it (workload federation), so there is no
+App private key in a secret to store or rotate. The hosted Renovate App must **not** also
+be installed on the repo — both would write the same dashboard issue and `renovate/*`
+branches. Validate the config with
+`npx --yes --package renovate renovate-config-validator`.
+
+Three things are load-bearing, and each is commented at its site:
+
+- **The workload federation policy on the App is the trust anchor.** It names this repo,
+  `.github/workflows/renovate.yml`, the `main` branch, and the `schedule` +
+  `workflow_dispatch` events. Adding a trigger to the workflow without updating the policy
+  makes the token exchange fail on those runs.
+- **The App's permission set is the ceiling** on what Renovate can do. The job's own
+  `GITHUB_TOKEN` stays `contents: read` + `id-token: write`; every write goes through the
+  federated token. The client ID is a repo *variable* (`RENOVATE_APP_CLIENT_ID`), not a
+  secret — it is public.
+- **The token is scoped to the App's installation**, so install the App on this repo only.
+
+Renovate's control surface is the `Dependency Dashboard` issue (`:dependencyDashboard`,
+pulled in by `config:recommended`): it lists every pending update and lets you trigger
+any one immediately, on top of the quarterly schedule (`schedule:quarterly` =
+`* * 1 */3 *` = the 1st of Jan/Apr/Jul/Oct, the old Dependabot cadence). **Major updates
+are opt-in** via that dashboard (`:approveMajorUpdates`); minor/patch updates raise PRs
 automatically inside the window. Renovate regenerates `package-lock.json` inside the
 same PR, so the npm-workspaces/single-lockfile breakage Dependabot produced (`npm ci`
 EUSAGE; PRs #151/#157/#199/#202) no longer happens — individual bumps land green. Root
 npm updates are otherwise ungrouped, except where `config:recommended`'s ecosystem
 groups (monorepos, `@vitest/*`, …) combine siblings; `scripts/migrate` and
-`github-actions` are grouped. `ignorePaths` is overridden in `renovate.json5` so the
+`github-actions` are grouped. `ignorePaths` is overridden in `.github/renovate.json5` so the
 byte-for-byte mirror at `iac/environment/tests/unit/stamp-fixture` moves with the stamp
 module it copies — CI diffs the two (`Check stamp fixture sync`), so leaving the fixture
-ignored (as `config:recommended` does by default) would turn every provider bump red. `@types/node` majors stay disabled — bump it by hand with
-the Node runtime (rationale in the rule's comment). Vulnerability fixes come from
-Renovate's GitHub vulnerability-alert integration and raise PRs immediately, outside
-the quarterly window (this repo has Dependabot *security* updates disabled).
+ignored (as `config:recommended` does by default) would turn every provider bump red.
+`@types/node` majors stay disabled — bump it by hand with the Node runtime (rationale in
+the rule's comment). Security fixes come from OSV and are raised immediately, outside the
+quarterly window.
 
 `scripts/migrate/` is a standalone package **outside** the `workspaces` globs with its
 own lockfile (pulls `mssql`, kept out of the deployed tree); root `npm ci` skips it,
