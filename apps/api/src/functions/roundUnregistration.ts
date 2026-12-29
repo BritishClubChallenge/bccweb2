@@ -5,14 +5,11 @@ import type {
   HttpResponseInit,
   InvocationContext,
 } from "@azure/functions";
-import { RoundSchema } from "@bccweb/schemas";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
-import { withPrivateLease } from "../lib/blob.js";
-import { writePrivateJson } from "../lib/blobJson.js";
 import { trustedClientIp } from "../lib/clientIp.js";
 import { HttpError } from "../lib/http.js";
 import { rateLimit } from "../lib/rateLimit.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRound, readRound } from "../lib/roundRecord.js";
 import {
   readOccupancySignatureLedger,
   type Occupancy,
@@ -63,8 +60,7 @@ export async function unregisterSelf(
     pilotId,
   });
 
-  await withPrivateLease(`rounds/${roundId}.json`, async (leaseId) => {
-    const lockedRound = await readRound(roundId);
+  await mutateRound(roundId, async (lockedRound) => {
     ensureRegistrationOpen(lockedRound, "UNREGISTRATION_CLOSED");
     const lockedSlot = findPilotRegistrationSlot(lockedRound, pilotId);
     if (!lockedSlot) {
@@ -82,12 +78,6 @@ export async function unregisterSelf(
     });
 
     clearRegistrationSlot(lockedSlot.slot);
-    await writePrivateJson(
-      `rounds/${roundId}.json`,
-      RoundSchema,
-      lockedRound,
-      leaseId
-    );
   });
 
   return {

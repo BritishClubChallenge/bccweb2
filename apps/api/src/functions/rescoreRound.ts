@@ -3,17 +3,17 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { randomUUID } from "node:crypto";
 import type { Config, Flight, PilotSlot, RescoreJob, Round } from "@bccweb/types";
-import { ConfigSchema, RoundSchema } from "@bccweb/schemas";
+import { ConfigSchema } from "@bccweb/schemas";
 
-import { getPrivateBlobClient, readBlob, withPrivateLeaseRenewing, writePrivateBlob } from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
+import { getPrivateBlobClient, writePrivateBlob } from "../lib/blob.js";
+import { readJson } from "../lib/blobJson.js";
 import { forbiddenResponse, getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { scoreIgc } from "../lib/igcScoring.js";
 import { resolveExpectedPilotName, streamToBuffer } from "../lib/flightHelpers.js";
 import { acquireActiveGuard, enqueueRescore, readJobStatus, releaseActiveGuard, writeJobStatus } from "../lib/rescoreJob.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRoundRenewingRaw, readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 
 const BUDGET_MS = 8 * 60_000;
@@ -175,12 +175,10 @@ export async function runRescoreJob(
   job.startedAt = new Date().toISOString();
   await writeJobStatus(job);
 
-  const path = `rounds/${roundId}.json`;
   const round = await readRound(roundId);
   const { counters, errors, updates, scoredByVersion } = await buildRescoreUpdates(round, startedAt);
 
-  await withPrivateLeaseRenewing(path, async (leaseId) => {
-    const leasedRound = (await readBlob(getPrivateBlobClient(path))) as Round;
+  await mutateRoundRenewingRaw(roundId, async (leasedRound) => {
     const config = await loadConfig();
     const skippedStale = applyUpdates(leasedRound, updates, config);
     if (skippedStale > 0) {
@@ -193,7 +191,7 @@ export async function runRescoreJob(
     }
     const { round: scored, derivation } = scoreRoundEnforcingValidation(leasedRound, config);
     scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-    await writePrivateJson(path, RoundSchema, scored, leaseId);
+    Object.assign(leasedRound, scored);
   });
 
   const auditTimestamp = new Date().toISOString();

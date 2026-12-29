@@ -26,20 +26,16 @@ import type {
   PilotSlot,
   Round,
 } from "@bccweb/types";
-import { RoundSchema } from "@bccweb/schemas";
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
-  readBlob,
-  withPrivateLeaseRenewing,
 } from "../lib/blob.js";
-import { writePrivateJson } from "../lib/blobJson.js";
 import {
   getCallerIdentity,
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { scoreIgc } from "../lib/igcScoring.js";
 import {
   findSlot,
@@ -50,7 +46,7 @@ import {
 import { enqueueIgcValidation } from "../lib/igcValidationJob.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRoundRenewingRaw, readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 
 // Raw IGC uploads are plain-text B-record logs; a real track is a few hundred KB.
@@ -124,7 +120,6 @@ async function uploadIgc(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const roundPath = `rounds/${id}.json`;
   const round = await readRound(id);
 
   const slot = findSlot(round, teamId, place);
@@ -229,10 +224,9 @@ async function uploadIgc(
   let supersededIgcPath: string | undefined;
   let saved: Flight;
   try {
-    saved = await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-      // Raw read (NOT readJson): this lease transaction must observe the exact current
-      // slot before replacing it, including an IGC committed by a concurrent upload.
-      const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
+    const mutation = await mutateRoundRenewingRaw(id, async (current) => {
+      // Raw-read semantics come from `mutateRoundRenewingRaw`: this transaction must
+      // observe the exact current slot, including an IGC committed by a concurrent upload.
       if (current.status !== "Locked") {
         throw new HttpError(
           409,
@@ -269,9 +263,9 @@ async function uploadIgc(
       }
       supersededIgcPath = currentSlot.flight?.igcPath;
       currentSlot.flight = flight;
-      await writePrivateJson(roundPath, RoundSchema, current, leaseId);
       return flight;
     });
+    saved = mutation.result;
   } catch (error: unknown) {
     await getPrivateBlockBlobClient(igcPath).deleteIfExists();
     throw error;
@@ -287,24 +281,26 @@ async function uploadIgc(
         validationAttemptId,
       });
     } catch {
-      let fallbackApplied = false;
-      await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-        const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
-        const currentFlight = findSlot(current, teamId, place)?.flight;
-        if (
-          currentFlight?.id !== flightId ||
-          currentFlight.validation?.validationAttemptId !== validationAttemptId
-        ) {
-          return;
-        }
-        currentFlight.validation = {
-          ...currentFlight.validation,
-          signature: "unverified",
-          faiStatus: "ENQUEUE_FAILED",
-        };
-        await writePrivateJson(roundPath, RoundSchema, current, leaseId);
-        fallbackApplied = true;
-      });
+      const { result: fallbackApplied } = await mutateRoundRenewingRaw(
+        id,
+        // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this fallback is synchronous in memory.
+        async (current) => {
+          const currentFlight = findSlot(current, teamId, place)?.flight;
+          if (
+            currentFlight?.id !== flightId ||
+            currentFlight.validation?.validationAttemptId !== validationAttemptId
+          ) {
+            return false;
+          }
+          currentFlight.validation = {
+            ...currentFlight.validation,
+            signature: "unverified",
+            faiStatus: "ENQUEUE_FAILED",
+          };
+          return true;
+        },
+        { commit: (applied) => applied },
+      );
       if (fallbackApplied && saved.validation) {
         saved.validation.signature = "unverified";
         saved.validation.faiStatus = "ENQUEUE_FAILED";
@@ -393,7 +389,6 @@ async function deleteIgc(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const roundPath = `rounds/${id}.json`;
   const round = await readRound(id);
 
   const slot = findSlot(round, teamId, place);
@@ -412,8 +407,8 @@ async function deleteIgc(
   await mutationRateLimit(req, caller, "deleteIgc", "flights");
 
   let oldPath = "";
-  await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-    const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
+  // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this deletion is synchronous in memory.
+  await mutateRoundRenewingRaw(id, async (current) => {
     const currentSlot = findSlot(current, teamId, place);
     if (!currentSlot) throw new HttpError(404, "NOT_FOUND", "Pilot slot not found");
     if (!currentSlot.flight?.igcPath) {
@@ -422,7 +417,6 @@ async function deleteIgc(
     oldPath = currentSlot.flight.igcPath;
     currentSlot.flight = null;
     currentSlot.pilotPoints = 0;
-    await writePrivateJson(roundPath, RoundSchema, current, leaseId);
   });
 
   await getPrivateBlockBlobClient(oldPath).deleteIfExists();
@@ -443,7 +437,6 @@ async function revalidateIgc(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const roundPath = `rounds/${id}.json`;
   const round = await readRound(id);
   if (!canRemediateSlotIgc(caller, round)) return forbiddenResponse();
 
@@ -459,10 +452,9 @@ async function revalidateIgc(
   await mutationRateLimit(req, caller, "revalidateIgc", "flights");
   const validationAttemptId = randomUUID();
   let currentFlightId = "";
-  const { round: scoredRound, flight: rescoredFlight } = await withPrivateLeaseRenewing(
-    roundPath,
-    async (leaseId) => {
-      const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
+  const { result: rescored } = await mutateRoundRenewingRaw(
+    id,
+    async (current) => {
       if (!canRemediateSlotIgc(caller, current)) {
         throw new HttpError(403, "FORBIDDEN", "Not permitted to revalidate this IGC");
       }
@@ -477,7 +469,15 @@ async function revalidateIgc(
           "Manual flights cannot be signature revalidated",
         );
       }
-      const properties = await getPrivateBlobClient(flight.igcPath).getProperties();
+      const properties = await getPrivateBlobClient(flight.igcPath)
+        .getProperties()
+        .catch((err: unknown) => {
+          // Keep a missing IGC blob from being translated to "Round not found" by
+          // the record's missing-round catch (which duck-types any 404 thrown from
+          // a step): re-assert the correct identity here.
+          if (isNotFound(err)) throw new HttpError(404, "NOT_FOUND", "IGC not found");
+          throw err;
+        });
       if (
         properties.contentLength !== undefined &&
         properties.contentLength > FAI_SIGNATURE_VALIDATION_MAX_BYTES
@@ -499,12 +499,13 @@ async function revalidateIgc(
         await loadConfig(),
       );
       scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-      await writePrivateJson(roundPath, RoundSchema, scored, leaseId);
-      const rescoredFlight = findSlot(scored, teamId, place)?.flight;
+      Object.assign(current, scored);
+      const rescoredFlight = findSlot(current, teamId, place)?.flight;
       if (!rescoredFlight) throw new HttpError(404, "NOT_FOUND", "Flight not found");
-      return { round: scored, flight: rescoredFlight };
+      return { round: current, flight: rescoredFlight };
     },
   );
+  const { round: scoredRound, flight: rescoredFlight } = rescored;
 
   let savedFlight = rescoredFlight;
 
@@ -525,30 +526,34 @@ async function revalidateIgc(
     });
   } catch {
     enqueued = false;
-    const fallbackRound = await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-      const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
-      const flight = findSlot(current, teamId, place)?.flight;
-      if (
-        flight?.id !== currentFlightId ||
-        flight.validation?.validationAttemptId !== validationAttemptId
-      ) {
-        return null;
-      }
-      flight.validation = {
-        ...preservedValidationState(flight.validation),
-        signature: "unverified",
-        validationAttemptId,
-        faiStatus: "ENQUEUE_FAILED",
-      };
-      const { round: scored, derivation } = scoreRoundEnforcingValidation(
-        current,
-        await loadConfig(),
-      );
-      scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-      await writePrivateJson(roundPath, RoundSchema, scored, leaseId);
-      return scored;
-    });
-    if (fallbackRound) {
+    const fallbackMutation = await mutateRoundRenewingRaw(
+      id,
+      async (current) => {
+        const flight = findSlot(current, teamId, place)?.flight;
+        if (
+          flight?.id !== currentFlightId ||
+          flight.validation?.validationAttemptId !== validationAttemptId
+        ) {
+          return false;
+        }
+        flight.validation = {
+          ...preservedValidationState(flight.validation),
+          signature: "unverified",
+          validationAttemptId,
+          faiStatus: "ENQUEUE_FAILED",
+        };
+        const { round: scored, derivation } = scoreRoundEnforcingValidation(
+          current,
+          await loadConfig(),
+        );
+        scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
+        Object.assign(current, scored);
+        return true;
+      },
+      { commit: (applied) => applied },
+    );
+    if (fallbackMutation.result) {
+      const fallbackRound = fallbackMutation.round;
       savedFlight = {
         ...savedFlight,
         validation: {
@@ -591,10 +596,8 @@ async function allowIgc(
   }
 
   await mutationRateLimit(req, caller, "allowIgc", "flights");
-  const roundPath = `rounds/${id}.json`;
   await readRound(id);
-  const saved = await withPrivateLeaseRenewing(roundPath, async (leaseId) => {
-    const current = (await readBlob(getPrivateBlobClient(roundPath))) as Round;
+  const mutation = await mutateRoundRenewingRaw(id, async (current) => {
     const flight = findSlot(current, teamId, place)?.flight;
     if (!flight) throw new HttpError(404, "NOT_FOUND", "Flight not found");
     const validation = flight.validation;
@@ -623,9 +626,12 @@ async function allowIgc(
       await loadConfig(),
     );
     scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
-    await writePrivateJson(roundPath, RoundSchema, scored, leaseId);
-    return { round: scored, flight };
+    Object.assign(current, scored);
+    const rescoredFlight = findSlot(current, teamId, place)?.flight;
+    if (!rescoredFlight) throw new HttpError(404, "NOT_FOUND", "Flight not found");
+    return { round: current, flight: rescoredFlight };
   });
+  const saved = mutation.result;
 
   await updateRoundsIndex(saved.round);
   if (saved.round.status === "Complete") {

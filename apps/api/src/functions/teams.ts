@@ -19,10 +19,10 @@ import {
 import { randomUUID } from "crypto";
 import type { CallerIdentity, ClubTeamSummary, Config, Pilot, Round, Team, PilotSlot } from "@bccweb/types";
 import { isRosterFrozen, rosterFrozenReason } from "@bccweb/types";
-import { ClubTeamSummarySchema, ConfigSchema, PilotSchema, RoundSchema } from "@bccweb/schemas";
+import { ClubTeamSummarySchema, ConfigSchema, PilotSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
-import { getBlobClient, getPrivateBlobClient, withPrivateLease } from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
+import { getBlobClient, getPrivateBlobClient } from "../lib/blob.js";
+import { readJson } from "../lib/blobJson.js";
 
 const ClubTeamSummariesSchema = z.array(ClubTeamSummarySchema);
 import {
@@ -39,7 +39,7 @@ import {
 } from "../lib/roundAuth.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeTeamCaptain } from "../lib/teamCaptain.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRound, readRound } from "../lib/roundRecord.js";
 import { ensureSeasonClubRecorded, pilotClubIdForSeason } from "../lib/pilotClub.js";
 import { choosePlace } from "./roundRegistration.js";
 
@@ -75,23 +75,19 @@ async function mutateLocked(
   mutateFn: (round: Round) => void | string,
   authorize: (round: Round) => void = (r) => assertCanManageRound(caller, r),
 ): Promise<Round | HttpResponseInit> {
-  const path = `rounds/${id}.json`;
-
   try {
-    return await withPrivateLease(path, async (leaseId) => {
-      const r = await readJson(getPrivateBlobClient(path), RoundSchema, path);
+    // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this mutation is synchronous in memory.
+    const mutation = await mutateRound(id, async (r) => {
       authorize(r);
       const err = mutateFn(r);
       if (err) {
         throw new HttpError(409, "CONFLICT", err);
       }
-      await writePrivateJson(path, RoundSchema, r, leaseId);
       return r;
     });
+    return mutation.round;
   } catch (e: unknown) {
     if (e instanceof HttpError) throw e;
-    const err = e as { statusCode?: number };
-    if (err.statusCode === 404) throw new HttpError(404, "NOT_FOUND", "Round not found");
     throw new HttpError(500, "INTERNAL");
   }
 }

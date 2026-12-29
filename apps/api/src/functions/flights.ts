@@ -16,17 +16,15 @@ import {
 } from "@azure/functions";
 import { randomUUID } from "crypto";
 import type { Round, Flight, ScoringType, PilotSlot } from "@bccweb/types";
-import { RoundSchema } from "@bccweb/schemas";
-import { getPrivateBlobClient, withPrivateLease } from "../lib/blob.js";
-import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import {
   getCallerIdentity,
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { canManageRound, isCoord } from "../lib/roundAuth.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
+import { mutateRound, readRound } from "../lib/roundRecord.js";
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
 
@@ -40,21 +38,18 @@ async function mutateLocked(
   roundId: string,
   fn: (round: Round) => string | void
 ): Promise<Round | HttpResponseInit> {
-  const path = `rounds/${roundId}.json`;
   try {
-    return await withPrivateLease(path, async (leaseId) => {
-      const r = await readJson(getPrivateBlobClient(path), RoundSchema, path);
+    // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this mutation is synchronous in memory.
+    const mutation = await mutateRound(roundId, async (r) => {
       const err = fn(r);
       if (err) {
         throw new HttpError(409, "CONFLICT", err);
       }
-      await writePrivateJson(path, RoundSchema, r, leaseId);
       return r;
     });
+    return mutation.round;
   } catch (e: unknown) {
     if (e instanceof HttpError) throw e;
-    const err = e as { statusCode?: number };
-    if (err.statusCode === 404) throw new HttpError(404, "NOT_FOUND", "Round not found");
     throw new HttpError(500, "INTERNAL");
   }
 }
@@ -137,12 +132,9 @@ async function logFlight(
   if (!isPilotSelf) {
     let round: Round;
     try {
-      const roundPath = `rounds/${roundId}.json`;
-      round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
+      round = await readRound(roundId);
     } catch (err: unknown) {
-      if ((err as { statusCode?: number }).statusCode === 404) {
-        throw new HttpError(404, "NOT_FOUND", "Round not found");
-      }
+      if (isNotFound(err)) throw err;
       throw new HttpError(500, "INTERNAL");
     }
     if (!canManageRound(caller, round)) {
@@ -210,12 +202,9 @@ async function updateFlight(
   // Pre-read the round to find the flight's owner slot and scope auth.
   let round: Round;
   try {
-    const preReadPath = `rounds/${roundId}.json`;
-    round = await readJson(getPrivateBlobClient(preReadPath), RoundSchema, preReadPath);
+    round = await readRound(roundId);
   } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
 
@@ -285,12 +274,9 @@ async function deleteFlight(
 
   let round: Round;
   try {
-    const roundPath = `rounds/${roundId}.json`;
-    round = await readJson(getPrivateBlobClient(roundPath), RoundSchema, roundPath);
+    round = await readRound(roundId);
   } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
+    if (isNotFound(err)) throw err;
     throw new HttpError(500, "INTERNAL");
   }
   if (!canManageRound(caller, round)) return forbiddenResponse();

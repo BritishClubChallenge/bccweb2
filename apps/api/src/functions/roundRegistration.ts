@@ -6,15 +6,12 @@ import {
   type HttpResponseInit,
   type InvocationContext,
 } from "@azure/functions";
-import { RoundSchema } from "@bccweb/schemas";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
-import { withPrivateLeaseRetry } from "../lib/blob.js";
-import { writePrivateJson } from "../lib/blobJson.js";
 import { trustedClientIp } from "../lib/clientIp.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { pilotClubIdForSeason, ensureSeasonClubRecorded } from "../lib/pilotClub.js";
 import { rateLimit } from "../lib/rateLimit.js";
-import { readRound } from "../lib/roundRecord.js";
+import { mutateRoundRetry, readRound } from "../lib/roundRecord.js";
 import {
   ensureNotDoubleBooked,
   readRegistrationConfig,
@@ -101,10 +98,10 @@ async function registerSelf(
   );
   const pilotSnapshot = buildPilotSnapshot(pilot);
 
-  const registration = await withPrivateLeaseRetry(
-    `rounds/${roundId}.json`,
-    async (leaseId) => {
-      const lockedRound = await readRound(roundId);
+  const { result: registration } = await mutateRoundRetry(
+    roundId,
+    // eslint-disable-next-line @typescript-eslint/require-await -- the step contract is Promise-returning, but this registration is synchronous in memory.
+    async (lockedRound) => {
       ensureRegistrationOpen(lockedRound, "REGISTRATION_CLOSED");
       if (isPilotInRound(lockedRound, pilot.id)) {
         throw new HttpError(
@@ -130,12 +127,6 @@ async function registerSelf(
         config.maxScoringPilotsInTeam
       );
       fillRegistrationSlot(slot, pilot.id, pilotSnapshot);
-      await writePrivateJson(
-        `rounds/${roundId}.json`,
-        RoundSchema,
-        lockedRound,
-        leaseId
-      );
       return { teamId: lockedTeam.id, place };
     }
   );
