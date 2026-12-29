@@ -112,6 +112,10 @@ const ROUND_RECORD_SOURCE = await fs.readFile(
   path.resolve(HERE, "..", "..", "lib", "roundRecord.ts"),
   "utf8",
 );
+const ROUND_PATHS_SOURCE = await fs.readFile(
+  path.resolve(HERE, "..", "..", "lib", "roundPaths.ts"),
+  "utf8",
+);
 
 /** The body of one handler function, up to the next top-level construct. */
 function handlerSource(src: string, name: string): string {
@@ -1195,11 +1199,16 @@ describe("roundRecord.ts owns the round's storage (issue 282)", () => {
     "withPrivateLeaseRenewing(",
     "withPrivateLease(",
     "mutatePureTrackEchoes(",
-    "`rounds/${",
-    "`round-briefs/${",
   ])("n1 roundRecord.ts contains exactly one occurrence of %s", (needle) => {
     expect(ROUND_RECORD_SOURCE.split(needle).length - 1).toBe(1);
   });
+
+  it.each(["`rounds/${", "`round-briefs/${"])(
+    "n1 roundPaths.ts contains exactly one occurrence of %s",
+    (needle) => {
+      expect(ROUND_PATHS_SOURCE.split(needle).length - 1).toBe(1);
+    },
+  );
 
   it("n2 roundRecord.ts never imports the executor", () => {
     expect(ROUND_RECORD_SOURCE).not.toContain("roundTransitions");

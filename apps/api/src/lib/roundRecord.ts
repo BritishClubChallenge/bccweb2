@@ -12,8 +12,11 @@
  * | op                              | lease primitive                  | missing round           | non-404 error         |
  * | ---                             | ---                              | ---                     | ---                   |
  * | readRound                       | none                             | 404 NOT_FOUND HttpError | propagated unchanged  |
+ * | readRoundOrNull                 | none                             | null                    | propagated unchanged  |
  * | mutateRound                     | plain private lease              | 404 NOT_FOUND HttpError | propagated unchanged  |
  * | mutateRoundRenewing             | renewing private lease           | 404 NOT_FOUND HttpError | propagated unchanged  |
+ * | mutateRoundRenewingRaw          | renewing private lease (raw read) | 404 NOT_FOUND HttpError | propagated unchanged  |
+ * | mutateRoundRetry                | private lease with retry         | 404 NOT_FOUND HttpError | propagated unchanged  |
  * | mutateRoundWithBrief            | round+brief lease                | 404 NOT_FOUND HttpError | propagated unchanged  |
  * | mutateRoundWithBriefOrRestore   | round+brief lease + brief restore | propagated unchanged (lock maps it) | propagated unchanged |
  * | mutateRoundWithPureTrackEchoes  | via mutatePureTrackEchoes        | propagated unchanged    | propagated unchanged  |
@@ -21,23 +24,27 @@
  * The two non-translating operations exist for byte-compatibility with the
  * lock persist-failure answer and unlock's generic-catch answer; #283/#286
  * must preserve that.
+ *
+ * Step contract: every mutating operation serializes the round instance it
+ * read (the same object it hands to `step`), so a step MUST mutate that
+ * instance in place — assigning a derived document to a local and returning it
+ * persists nothing. The optional `commit(result)` predicate runs after the
+ * step: returning `false` skips the write (an early-out that hands the result
+ * back without persisting), and omitting it always writes.
+ *
+ * `mutateRoundRenewingRaw` reads the blob raw (no `readJson`, so no schema
+ * healing and no schema mode gate) for sites that keep their own
+ * `RoundSchema.parse` inside the step.
  */
 
 import type { Round, RoundBrief } from "@bccweb/types";
 import { BriefSchema, RoundSchema } from "@bccweb/schemas";
-import { getPrivateBlobClient, getPrivateBlockBlobClient, withPrivateLease, withPrivateLeaseRenewing, withRoundAndBriefLease } from "./blob.js";
+import { getPrivateBlobClient, getPrivateBlockBlobClient, readBlob, withPrivateLease, withPrivateLeaseRenewing, withPrivateLeaseRetry, withRoundAndBriefLease } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
-import { HttpError } from "./http.js";
+import { HttpError, isNotFound } from "./http.js";
 import { mutatePureTrackEchoes } from "./puretrackStatus.js";
+import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
-
-function roundPath(id: string): string {
-  return `rounds/${id}.json`;
-}
-
-function briefPath(id: string): string {
-  return `round-briefs/${id}.json`;
-}
 
 /**
  * A missing round blob — a lease acquisition or read that failed with a
@@ -55,6 +62,15 @@ function translateMissingRound(err: unknown): never {
 export interface RoundMutation<T> {
   readonly round: Round;
   readonly result: T;
+}
+
+/** Per-mutation controls shared by the mutating operations. */
+export interface RoundMutationOptions<T> {
+  /**
+   * Decide whether the step's result is persisted. Defaults to writing; a
+   * `false` return skips the write while still resolving with `{ round, result }`.
+   */
+  readonly commit?: (result: T) => boolean;
 }
 
 /** A leased round and its leased brief, handed to a cross-blob step. */
@@ -83,17 +99,55 @@ export async function readRound(id: string): Promise<Round> {
   }
 }
 
+/**
+ * One unleased read of the round that tolerates absence: a missing round is
+ * `null`; any other error is rethrown unchanged.
+ */
+export async function readRoundOrNull(id: string): Promise<Round | null> {
+  try {
+    return await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) return null;
+    throw err;
+  }
+}
+
 /** Round mutation under a plain lease; a missing round becomes the 404 answer. */
 export async function mutateRound<T>(
   id: string,
-  step: (round: Round) => Promise<T>
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
   const path = roundPath(id);
   try {
     return await withPrivateLease(path, async (leaseId) => {
       const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
       const result = await step(round);
-      await writePrivateJson(path, RoundSchema, round, leaseId);
+      if (opts?.commit?.(result) !== false) {
+        await writePrivateJson(path, RoundSchema, round, leaseId);
+      }
+      return { round, result };
+    });
+  } catch (err: unknown) {
+    translateMissingRound(err);
+  }
+}
+
+/** The one renewing-lease round mutation; the read strategy is the only axis. */
+async function renewingRoundMutation<T>(
+  id: string,
+  read: (path: string) => Promise<Round>,
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
+): Promise<RoundMutation<T>> {
+  const path = roundPath(id);
+  try {
+    return await withPrivateLeaseRenewing(path, async (leaseId) => {
+      const round = await read(path);
+      const result = await step(round);
+      if (opts?.commit?.(result) !== false) {
+        await writePrivateJson(path, RoundSchema, round, leaseId);
+      }
       return { round, result };
     });
   } catch (err: unknown) {
@@ -107,14 +161,52 @@ export async function mutateRound<T>(
  */
 export async function mutateRoundRenewing<T>(
   id: string,
-  step: (round: Round) => Promise<T>
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
+): Promise<RoundMutation<T>> {
+  return renewingRoundMutation(
+    id,
+    (path) => readJson(getPrivateBlobClient(path), RoundSchema, path),
+    step,
+    opts
+  );
+}
+
+/**
+ * Round mutation under a renewing lease with a RAW blob read (no `readJson`, so
+ * no schema healing or mode gate — sites keep their own `RoundSchema.parse`
+ * inside the step); a missing round becomes the 404 answer.
+ */
+export async function mutateRoundRenewingRaw<T>(
+  id: string,
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
+): Promise<RoundMutation<T>> {
+  return renewingRoundMutation(
+    id,
+    async (path) => (await readBlob(getPrivateBlobClient(path))) as Round,
+    step,
+    opts
+  );
+}
+
+/**
+ * Round mutation under a lease that retries 409/412 contention; a missing round
+ * becomes the 404 answer.
+ */
+export async function mutateRoundRetry<T>(
+  id: string,
+  step: (round: Round) => Promise<T>,
+  opts?: RoundMutationOptions<T>
 ): Promise<RoundMutation<T>> {
   const path = roundPath(id);
   try {
-    return await withPrivateLeaseRenewing(path, async (leaseId) => {
+    return await withPrivateLeaseRetry(path, async (leaseId) => {
       const round = await readJson(getPrivateBlobClient(path), RoundSchema, path);
       const result = await step(round);
-      await writePrivateJson(path, RoundSchema, round, leaseId);
+      if (opts?.commit?.(result) !== false) {
+        await writePrivateJson(path, RoundSchema, round, leaseId);
+      }
       return { round, result };
     });
   } catch (err: unknown) {
