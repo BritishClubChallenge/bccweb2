@@ -30,7 +30,7 @@ import {
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
-import { HttpError, withErrorHandler } from "../lib/http.js";
+import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import {
   assertCanAccountForSlot,
   assertCanManageRound,
@@ -39,22 +39,11 @@ import {
 } from "../lib/roundAuth.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeTeamCaptain } from "../lib/teamCaptain.js";
+import { readRound } from "../lib/roundRecord.js";
 import { ensureSeasonClubRecorded, pilotClubIdForSeason } from "../lib/pilotClub.js";
 import { choosePlace } from "./roundRegistration.js";
 
 // ─── Auth helper ──────────────────────────────────────────────────────────────
-
-async function loadRound(id: string): Promise<Round> {
-  const path = `rounds/${id}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(path), RoundSchema, path);
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      throw new HttpError(404, "NOT_FOUND", "Round not found");
-    }
-    throw new HttpError(500, "INTERNAL");
-  }
-}
 
 async function loadConfig(): Promise<Config> {
   try {
@@ -120,7 +109,13 @@ async function addTeam(
   const id = req.params["id"];
   if (!id) throw new HttpError(400, "MISSING_ROUND_ID", "Missing round id");
 
-  const round = await loadRound(id);
+  let round: Round;
+  try {
+    round = await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
+  }
   await mutationRateLimit(req, caller, "addTeam", "standard");
 
   const body = (await req.json()) as { clubId?: string; teamName?: string };
@@ -198,7 +193,13 @@ async function removeTeam(
     throw new HttpError(400, "MISSING_IDS", "Missing round or team id");
   }
 
-  const round = await loadRound(id);
+  let round: Round;
+  try {
+    round = await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
+  }
   authorizeTeamRegistration(caller, round, teamId);
   await mutationRateLimit(req, caller, "removeTeam", "standard");
 
@@ -228,7 +229,13 @@ async function addPilot(
     throw new HttpError(400, "MISSING_IDS", "Missing round or team id");
   }
 
-  const round = await loadRound(id);
+  let round: Round;
+  try {
+    round = await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
+  }
   authorizeTeamRegistration(caller, round, teamId);
   await mutationRateLimit(req, caller, "addPilot", "standard");
 
@@ -333,7 +340,13 @@ async function removePilot(
     throw new HttpError(400, "MISSING_IDS", "Missing round, team, or place");
   }
 
-  const round = await loadRound(id);
+  let round: Round;
+  try {
+    round = await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
+  }
   authorizeTeamRegistration(caller, round, teamId);
   await mutationRateLimit(req, caller, "removePilot", "standard");
 
@@ -396,7 +409,14 @@ async function updateAccounted(
     assertCanAccountForSlot(caller, r, team, slot);
   };
 
-  authorizeSlot(await loadRound(id));
+  let round: Round;
+  try {
+    round = await readRound(id);
+  } catch (err: unknown) {
+    if (isNotFound(err)) throw err;
+    throw new HttpError(500, "INTERNAL");
+  }
+  authorizeSlot(round);
   await mutationRateLimit(req, caller, "updateAccounted", "standard");
 
   const result = await mutateLocked(

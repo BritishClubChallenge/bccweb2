@@ -12,6 +12,7 @@ import {
 import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import { validateIgcSignature } from "../lib/faiVali.js";
 import { findSlot, streamToBuffer } from "../lib/flightHelpers.js";
+import { isNotFound } from "../lib/http.js";
 import {
   assertFaiValiTimeoutWithinGuard,
   deleteValidationResult,
@@ -26,6 +27,7 @@ import {
   writeValidationResult,
 } from "../lib/igcValidationJob.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
+import { readRound } from "../lib/roundRecord.js";
 import { scoreRoundEnforcingValidation } from "../lib/scoreRoundValidated.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
@@ -64,13 +66,9 @@ async function loadConfig() {
   try {
     return await readJson(getPrivateBlobClient("config.json"), ConfigSchema, "config.json");
   } catch (error: unknown) {
-    if (!hasStatusCode(error, 404)) throw error;
+    if (!isNotFound(error)) throw error;
     return ConfigSchema.parse({});
   }
-}
-
-async function readRound(path: string): Promise<Round> {
-  return readJson(getPrivateBlobClient(path), RoundSchema, path);
 }
 
 async function readIgc(path: string): Promise<Buffer> {
@@ -94,13 +92,6 @@ function terminalResult(flight: Flight): FlightValidation | null {
     : null;
 }
 
-function hasStatusCode(error: unknown, expected: number): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "statusCode" in error
-    && error.statusCode === expected;
-}
-
 async function createValidationResult(
   job: IgcValidationJob,
   flight: Flight,
@@ -113,7 +104,7 @@ async function createValidationResult(
       const igc = await readIgc(igcPath);
       await waitForPace(leaseId);
       const currentFlight = matchingFlight(
-        await readRound(`rounds/${job.roundId}.json`),
+        await readRound(job.roundId),
         job,
       );
       if (currentFlight === null || currentFlight.isManualLog === true) {
@@ -190,7 +181,7 @@ async function applyValidationResult(
       committed = scored;
     });
   } catch (error: unknown) {
-    if (!hasStatusCode(error, 404)) throw error;
+    if (!isNotFound(error)) throw error;
   }
   if (committed === null) return { kind: "stale" };
   await updateRoundsIndex(committed);
@@ -208,7 +199,7 @@ export async function igcValidationWorker(
     return;
   }
   const path = `rounds/${job.roundId}.json`;
-  const flight = matchingFlight(await readRound(path), job);
+  const flight = matchingFlight(await readRound(job.roundId), job);
   if (flight === null || flight.isManualLog === true) {
     await deleteValidationResult(job.validationAttemptId);
     return;
@@ -291,7 +282,7 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
       return { round: scored, failed: true };
     });
   } catch (error: unknown) {
-    if (!hasStatusCode(error, 404)) throw error;
+    if (!isNotFound(error)) throw error;
     await deleteValidationResult(job.validationAttemptId);
     getTelemetryClient()?.trackEvent({
       name: "igcValidation.poisonStale",
