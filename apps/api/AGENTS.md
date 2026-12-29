@@ -81,8 +81,10 @@ Vitest ([vitest.config.ts](vitest.config.ts)):
   `email`, `pdf`, `puretrack` are mocked too. `helpers/seed.ts` prefers handlers but uses
   raw fixture access for bootstrap, controlled ID/team/state overrides, deliberately
   corrupt negative fixtures, and assertion reads; its banner is the allowlist.
-- `fileParallelism: false` + `sequence.concurrent: false` — sequential for stable blob
-  state.
+- `fileParallelism: true` (capped at ~50% of CPUs) + `sequence.concurrent: false` —
+  test files run in parallel because each provisions its own container namespace; tests
+  within a file stay sequential for stable blob state. `sequence.groupOrder: 1` keeps the
+  API project's worker count distinct from the other projects in the root workspace.
 - `TEST_BCRYPT_COST` honored only when `NODE_ENV === "test"`; else cost stays 12.
 - 3 heavy tests excluded (`blob`, `puretrack`, `telemetry.integration`) — reasons inline;
   run via `make test-heavy`.
