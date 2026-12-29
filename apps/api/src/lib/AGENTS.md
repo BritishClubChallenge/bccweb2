@@ -191,10 +191,16 @@ don't re-read the source.
 
 ## roundTransitions.ts — the round write table and executor
 
-- `ROUND_WRITES: Record<RoundWriteName, RoundWriteSpec>` is the SOURCE OF TRUTH for the
-  ten round writes (every round write). Every row carries the rate-limit `endpoint` + `tier`
-  (`__tests__/issue8EvidenceHarness.ts` derives its evidence rows from the table, so these
-  ARE the audited call sites) and a `kind`:
+- `ROUND_WRITES: Record<RoundWriteName, RoundWriteSpec>` is the executor's table for the
+  ten round writes. `create`/`update` are not transitions and live only here. Each of the
+  eight `transition` rows takes its `from`/`to` from `@bccweb/types` `ROUND_WORKFLOW` —
+  the single source of truth for transition legality and the URL path `segment` (via the
+  module-private `sharedTransition`) — and adds the API-only `lease`/`persistFailure` and
+  the rate-limit `endpoint` + `tier` (`endpoint` is the bucket key + handler name;
+  `__tests__/issue8EvidenceHarness.ts` derives its evidence rows from the table, so these
+  ARE the audited call sites). `roundsMutate.ts`'s route registrations build their path from
+  `ROUND_WORKFLOW.<action>.segment`, so the API URL cannot drift from the SPA's. Every row
+  has a `kind`:
   - `transition` (`from[]`, `to`, `lease`): `confirm`/`reopen`/`cancel`/`uncancel` and
     `briefComplete` (`lease:"roundAndBrief"`) and `unlock` (`lease:"pureTrackEchoes"`)
     and `lock` (`lease:"roundAndBriefRollback"`, whose row also declares `persistFailure`)
@@ -381,8 +387,10 @@ don't re-read the source.
   Complete's `roundRenewing` lease (`mutateRoundRenewing`) does not retry acquisition either, exactly as the
   pre-#276 handler: a lost race is `500 INTERNAL`, but only real completes contend,
   because its 403/429/409-status rejections resolve on the unleased pre-read.
-- Adding a write: add a `RoundWriteName`, one `ROUND_WRITES` row and the handler's hooks,
-  reusing the shared preamble, translation, limiter and republish. When no existing lease
+- Adding a write: for a transition, add the action to `@bccweb/types` `ROUND_WORKFLOW`
+  (`from`/`to`/`segment`), then a `RoundWriteName`/`ROUND_WRITES` row via `sharedTransition`
+  and the handler's hooks; for `create`/`update`, just add the row and hooks. Reuse the
+  shared preamble, translation, limiter and republish. When no existing lease
   strategy fits, add one record operation in `roundRecord.ts` (it owns the paths, the lease
   primitive and any missing-round mapping) plus one runner, with one lease value and one
   dispatch branch, reusing
