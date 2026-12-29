@@ -61,6 +61,11 @@ if (command.length === 0) {
 
 /** @type {import("node:child_process").ChildProcess | null} */
 let azurite = null;
+/** @type {import("node:child_process").ChildProcess | null} */
+let commandChild = null;
+/** @type {Promise<void> | null} */
+let stopPromise = null;
+let shutdownStarted = false;
 
 function signalAzurite(signal) {
   if (!azurite || azurite.exitCode !== null) return;
@@ -73,17 +78,41 @@ function signalAzurite(signal) {
   }
 }
 
-async function stopAzurite() {
-  if (!azurite || azurite.exitCode !== null) return;
-  signalAzurite("SIGTERM");
-  const exited = await Promise.race([
-    new Promise((resolve) => azurite.once("exit", () => resolve(true))),
-    delay(5_000).then(() => false),
-  ]);
-  if (exited) return;
-  // Escalate, then wait for the process to actually release the port.
-  signalAzurite("SIGKILL");
-  await new Promise((resolve) => azurite.once("exit", resolve));
+function stopAzurite() {
+  if (stopPromise) return stopPromise;
+  if (!azurite || azurite.exitCode !== null) return Promise.resolve();
+  stopPromise = (async () => {
+    signalAzurite("SIGTERM");
+    const exited = await Promise.race([
+      new Promise((resolve) => azurite.once("exit", () => resolve(true))),
+      delay(5_000).then(() => false),
+    ]);
+    if (exited) return;
+    // Escalate, then wait for the process to actually release the port.
+    signalAzurite("SIGKILL");
+    await new Promise((resolve) => azurite.once("exit", resolve));
+  })();
+  return stopPromise;
+}
+
+/**
+ * Stop the owned emulator on a terminal signal. Registered BEFORE Azurite is
+ * spawned, so a Ctrl-C during startup cannot leave a detached emulator running.
+ */
+async function shutdown(signal) {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  if (commandChild) commandChild.kill(signal);
+  await stopAzurite();
+  // During startup there is no command to wait for; exit here. Once the command
+  // is running, its own exit handler drives the final exit after cleanup.
+  if (!commandChild) process.exit(0);
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    void shutdown(signal);
+  });
 }
 
 async function main() {
@@ -92,17 +121,24 @@ async function main() {
   } else {
     console.log("[with-azurite] starting a fresh in-memory Azurite...");
     azurite = spawn("npx", AZURITE_ARGS, { stdio: "inherit", detached: true });
+    azurite.once("error", (error) => {
+      console.error("[with-azurite] failed to start Azurite:", error.message);
+      process.exit(1);
+    });
     await waitForAzurite();
   }
 
-  const child = spawn(command[0], command.slice(1), { stdio: "inherit" });
+  // A signal may have arrived while Azurite was starting; shutdown() owns exit.
+  if (shutdownStarted) return;
 
-  for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.once(signal, () => child.kill(signal));
-  }
+  commandChild = spawn(command[0], command.slice(1), { stdio: "inherit" });
 
   const code = await new Promise((resolve) => {
-    child.on("exit", (code, signal) =>
+    commandChild.once("error", (error) => {
+      console.error("[with-azurite] failed to run command:", error.message);
+      resolve(127);
+    });
+    commandChild.once("exit", (code, signal) =>
       resolve(code ?? (signal === null ? 0 : 1)),
     );
   });
