@@ -32,7 +32,7 @@ import {
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { readRoundOrNull } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
-import { getBlobServiceClient } from "../lib/storageClients.js";
+import { getContainerClient } from "../lib/blob.js";
 
 interface SeasonClubIndexEntry {
   id: string;
@@ -75,11 +75,6 @@ interface CreateSeasonClubBody {
 interface UpdateSeasonClubBody {
   numTeams?: number;
   acceptedTsCs?: boolean;
-}
-
-function getPrivateContainer() {
-  const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private";
-  return getBlobServiceClient().getContainerClient(containerName);
 }
 
 function parseYear(req: HttpRequest): number {
@@ -216,7 +211,7 @@ async function listSeasonClubs(year: number): Promise<SeasonClub[]> {
 
   const docs: SeasonClub[] = [];
   const prefix = `season-clubs/${year}/`;
-  for await (const item of getPrivateContainer().listBlobsFlat({ prefix })) {
+  for await (const item of getContainerClient("private").listBlobsFlat({ prefix })) {
     if (!item.name.endsWith(".json") || item.name.endsWith("index.json")) continue;
     docs.push(
       await readJson(

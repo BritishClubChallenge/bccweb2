@@ -4,13 +4,13 @@ import { createHash } from "node:crypto";
 import type { SignToFlyWording } from "@bccweb/types";
 import { ActiveWordingPointerSchema, SignToFlyWordingSchema } from "@bccweb/schemas";
 import {
+  getContainerClient,
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
   withPrivateLease,
 } from "../blob.js";
 import { readJson } from "../blobJson.js";
 import { HttpError } from "../http.js";
-import { getBlobServiceClient } from "../storageClients.js";
 
 export interface ActiveWording {
   activeVersion: number;
@@ -62,7 +62,7 @@ export async function addWordingVersion(opts: {
 export async function listWordingVersions(): Promise<WordingVersionSummary[]> {
   const versions: WordingVersionSummary[] = [];
 
-  for await (const item of getPrivateContainer().listBlobsFlat({ prefix: WORDING_PREFIX })) {
+  for await (const item of getContainerClient("private").listBlobsFlat({ prefix: WORDING_PREFIX })) {
     if (item.name === ACTIVE_WORDING_PATH) continue;
 
     const version = versionFromWordingPath(item.name);
@@ -241,8 +241,3 @@ function isLeaseAlreadyPresent(err: unknown): boolean {
   return storageErr.statusCode === 409;
 }
 
-function getPrivateContainer() {
-  return getBlobServiceClient().getContainerClient(
-    process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private",
-  );
-}

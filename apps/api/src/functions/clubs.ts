@@ -14,7 +14,7 @@ import {
 } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
-import { getBlobServiceClient } from "../lib/storageClients.js";
+import { getContainerClient } from "../lib/blob.js";
 
 const ClubsIndexSchema = z.array(ClubSummarySchema);
 const ClubTeamsIndexSchema = z.array(ClubTeamSummarySchema);
@@ -36,11 +36,6 @@ const SeasonClubIndexSchema = z.array(z
 interface ClubPatch {
   readonly name?: string;
   readonly sites?: string[];
-}
-
-function getPrivateContainer() {
-  const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private";
-  return getBlobServiceClient().getContainerClient(containerName);
 }
 
 // ─── GET /api/clubs ───────────────────────────────────────────────────────────
@@ -230,7 +225,7 @@ async function seasonClubReferencesClub(season: { year: number }, clubId: string
   if (index.length > 0) return false;
 
   const prefix = `season-clubs/${season.year}/`;
-  for await (const item of getPrivateContainer().listBlobsFlat({ prefix })) {
+  for await (const item of getContainerClient("private").listBlobsFlat({ prefix })) {
     if (!item.name.endsWith(".json") || item.name.endsWith("index.json")) continue;
     const seasonClub = await readJson(getPrivateBlobClient(item.name), SeasonClubSchema, item.name);
     if (seasonClub.clubId === clubId) return true;
