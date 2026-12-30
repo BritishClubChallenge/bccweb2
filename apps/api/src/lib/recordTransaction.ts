@@ -14,19 +14,28 @@
  * Validation runs before any side effect: duplicate paths, unsafe paths
  * (through the shared blob accessor guard) and a compensable record without
  * reconcile options all fail before an `ensure` callback or a lease is taken.
- * Every declared `ensure` then runs once, in sorted order, before any lease:
- * create-before-lease lives inside the primitive, while schema-aware seeds stay
- * at the caller.
+ * Every declared `ensure` then runs once, in sorted order, before any lease and
+ * before the retry loop: create-before-lease lives inside the primitive, while
+ * schema-aware seeds stay at the caller.
  *
- * Leases are acquired in sorted order through the existing retry/plain lease
- * primitives and released in reverse order by their own `finally`s. Callers
- * write through `tx.write(path, fn)`: for a `compensable` record the raw bytes
- * are snapshotted lazily before its first write attempt (using its container's
- * block client) and, when the body later fails, every written compensable
- * record is restored in reverse write order under its still-held lease. A
- * failed restore emits the caller-named reconcile event with `roundWriteError`
- * and `rollbackError`, and the original body error always propagates. A
- * throwing first write counts as not written and is not restored.
+ * Leases are acquired in sorted order through the existing plain lease
+ * primitives and released in reverse order by their own `finally`s. When every
+ * record is retry-leased (the default), the WHOLE acquisition+body attempt is
+ * wrapped in one `withLeaseConflictRetry` loop, so retries never nest per
+ * record; a `lease: "plain"` on any record makes the transaction run a single
+ * attempt with no retry wrapper. Callers write through `tx.write(path, fn)`:
+ * for a `compensable` record the raw bytes are snapshotted lazily before its
+ * first write attempt (using its container's block client), sharing one
+ * in-flight snapshot promise per path so concurrent writes never overwrite the
+ * original pre-first-write bytes; each path is registered as written at most
+ * once and, when the body later fails, every written compensable record is
+ * restored in reverse write order under its still-held lease. Every write
+ * started in the attempt (including floating, unawaited ones) is tracked and
+ * allowed to settle before compensation or a successful return; a rejected
+ * floating write becomes the transaction error when the body otherwise
+ * succeeded. A failed restore emits the caller-named reconcile event with
+ * `roundWriteError` and `rollbackError`, and the original body error always
+ * propagates. A throwing first write counts as not written and is not restored.
  *
  * Lease-contention translation exists once (`translateLeaseConflict`) and runs
  * only when the caller opts in with `leaseConflict: "http"`; otherwise 409/412
@@ -39,9 +48,8 @@ import {
   getBlockBlobClient,
   getPrivateBlockBlobClient,
   withLease,
-  withLeaseRetry,
+  withLeaseConflictRetry,
   withPrivateLease,
-  withPrivateLeaseRetry,
 } from "./blob.js";
 import { HttpError } from "./http.js";
 import { briefPath, roundPath } from "./roundPaths.js";
@@ -160,17 +168,10 @@ async function withRecordLease<T>(
   const leaseBody = async (leaseId: string): Promise<void> => {
     captured = await fn(leaseId);
   };
-  const lease = record.lease ?? "retry";
   if (record.container === "private") {
-    if (lease === "plain") {
-      await withPrivateLease(record.path, leaseBody);
-    } else {
-      await withPrivateLeaseRetry(record.path, leaseBody);
-    }
-  } else if (lease === "plain") {
-    await withLease(record.path, leaseBody);
+    await withPrivateLease(record.path, leaseBody);
   } else {
-    await withLeaseRetry(record.path, leaseBody);
+    await withLease(record.path, leaseBody);
   }
   // Invariant: the lease primitives only return normally after `leaseBody` has
   // awaited `fn`, so the captured result is always set here.
@@ -208,14 +209,77 @@ export async function runTransaction<T>(
   const reconcile = opts?.reconcile;
   const ordered = [...records].sort(compareRecords);
   const recordsByPath = new Map(ordered.map((record) => [record.path, record] as const));
-  const heldLeaseIds = new Map<string, string>();
+  // A plain lease on ANY record means a single acquisition attempt with no
+  // retry wrapper; otherwise the whole attempt retries under one budget.
+  const retryLeaseConflicts = ordered.every((record) => record.lease !== "plain");
 
-  // Compensation state is scoped to a single lease attempt: a retry inside a
-  // retrying lease re-runs `execute`, which must start with clean snapshots and
-  // an empty written list rather than carrying over the prior attempt's state.
-  const execute = async (): Promise<T> => {
-    const snapshots = new Map<string, Buffer>();
+  const attempt = async (): Promise<T> => {
+    const heldLeaseIds = new Map<string, string>();
+    // Compensation state is scoped to a single attempt: a retry re-runs the
+    // whole acquisition+body, so snapshots and written records start clean.
+    const snapshots = new Map<string, Promise<Buffer>>();
+    const writtenBytes = new Map<string, Buffer>();
     const written: string[] = [];
+    const inflightWrites = new Set<Promise<void>>();
+    const writeRejections: Array<{ error: unknown; observed: () => boolean }> = [];
+
+    const trackWrite = <W>(writePromise: Promise<W>): Promise<W> => {
+      let observed = false;
+      const settled = writePromise.then(
+        () => undefined,
+        (error: unknown) => {
+          writeRejections.push({ error, observed: () => observed });
+        },
+      );
+      const tracked = settled.finally(() => {
+        inflightWrites.delete(tracked);
+      });
+      inflightWrites.add(tracked);
+      // The handle records whether the body ever attached to this write
+      // (`await`, `.then`, `.catch`, `Promise.all`, ...): a rejection nobody
+      // observed is a floating failure, while one the body caught and handled
+      // is the body's decision.
+      const handle = {
+        then(
+          onFulfilled?: ((value: W) => unknown) | null,
+          onRejected?: ((reason: unknown) => unknown) | null,
+        ): Promise<unknown> {
+          observed = true;
+          return writePromise.then(onFulfilled, onRejected);
+        },
+        catch(onRejected?: ((reason: unknown) => unknown) | null): Promise<unknown> {
+          observed = true;
+          return writePromise.catch(onRejected);
+        },
+        finally(onFinally?: (() => void) | null): Promise<W> {
+          observed = true;
+          return writePromise.finally(onFinally);
+        },
+        [Symbol.toStringTag]: "Promise",
+      };
+      return handle as unknown as Promise<W>;
+    };
+
+    const settleInflightWrites = async (): Promise<void> => {
+      while (inflightWrites.size > 0) {
+        await Promise.all([...inflightWrites]);
+      }
+    };
+
+    // One shared in-flight snapshot per compensable path: a concurrent second
+    // write awaits the same download instead of taking a fresh (possibly
+    // post-write) snapshot. A rejected download is evicted so a later attempt
+    // can retry it.
+    const snapshotFor = (record: TransactionRecord): Promise<Buffer> => {
+      const existing = snapshots.get(record.path);
+      if (existing !== undefined) return existing;
+      const snapshot = blockBlobClientFor(record).downloadToBuffer();
+      snapshots.set(record.path, snapshot);
+      void snapshot.catch(() => {
+        if (snapshots.get(record.path) === snapshot) snapshots.delete(record.path);
+      });
+      return snapshot;
+    };
 
     const tx: TransactionContext = {
       leaseId(path: string): string {
@@ -225,24 +289,25 @@ export async function runTransaction<T>(
         }
         return leaseId;
       },
-      async write<W>(path: string, write: (leaseId: string) => Promise<W>): Promise<W> {
-        const record = recordsByPath.get(path);
-        if (record === undefined) {
-          throw new Error(`Transaction does not hold a lease for "${path}"`);
-        }
-        const leaseId = tx.leaseId(path);
-        if (record.compensable !== true) {
-          return write(leaseId);
-        }
-        const existingSnapshot = snapshots.get(path);
-        const originalBytes =
-          existingSnapshot ?? (await blockBlobClientFor(record).downloadToBuffer());
-        const value = await write(leaseId);
-        if (existingSnapshot === undefined) {
-          snapshots.set(path, originalBytes);
-          written.push(path);
-        }
-        return value;
+      write<W>(path: string, write: (leaseId: string) => Promise<W>): Promise<W> {
+        const runWrite = async (): Promise<W> => {
+          const record = recordsByPath.get(path);
+          if (record === undefined) {
+            throw new Error(`Transaction does not hold a lease for "${path}"`);
+          }
+          const leaseId = tx.leaseId(path);
+          if (record.compensable !== true) {
+            return write(leaseId);
+          }
+          const originalBytes = await snapshotFor(record);
+          const value = await write(leaseId);
+          if (!writtenBytes.has(path)) {
+            writtenBytes.set(path, originalBytes);
+            written.push(path);
+          }
+          return value;
+        };
+        return trackWrite(runWrite());
       },
     };
 
@@ -251,7 +316,7 @@ export async function runTransaction<T>(
         const path = written[index];
         if (path === undefined) continue;
         const record = recordsByPath.get(path);
-        const originalBytes = snapshots.get(path);
+        const originalBytes = writtenBytes.get(path);
         const leaseId = heldLeaseIds.get(path);
         if (record === undefined || originalBytes === undefined || leaseId === undefined) continue;
         try {
@@ -275,11 +340,31 @@ export async function runTransaction<T>(
       throw bodyError;
     };
 
-    try {
-      return await body(tx);
-    } catch (bodyError: unknown) {
-      return restoreWrittenRecords(bodyError);
-    }
+    const execute = async (): Promise<T> => {
+      let result: T | undefined;
+      let bodyError: unknown;
+      let bodySucceeded = false;
+      try {
+        result = await body(tx);
+        bodySucceeded = true;
+      } catch (error: unknown) {
+        bodyError = error;
+      }
+      // Settle every write started in this attempt while the leases are still
+      // held: compensation must run only after no write can still land, and a
+      // floating rejected write must fail an otherwise successful body.
+      await settleInflightWrites();
+      if (!bodySucceeded) {
+        return restoreWrittenRecords(bodyError);
+      }
+      const floatingFailure = writeRejections.find((rejection) => !rejection.observed());
+      if (floatingFailure !== undefined) {
+        return restoreWrittenRecords(floatingFailure.error);
+      }
+      return result as T;
+    };
+
+    return runWithLeases(ordered, 0, heldLeaseIds, execute);
   };
 
   try {
@@ -288,7 +373,7 @@ export async function runTransaction<T>(
         await record.ensure();
       }
     }
-    return await runWithLeases(ordered, 0, heldLeaseIds, execute);
+    return retryLeaseConflicts ? await withLeaseConflictRetry(attempt) : await attempt();
   } catch (err: unknown) {
     if (opts?.leaseConflict === "http") {
       translateLeaseConflict(err);
@@ -300,10 +385,11 @@ export async function runTransaction<T>(
 /**
  * The round-and-brief joint lease, rebuilt over `runTransaction`: the round
  * lease is acquired BEFORE the brief lease and released in reverse; both are
- * private 30s retrying leases, so concurrent cross-blob edits serialize. `fn`
- * receives `(roundLeaseId, briefLeaseId, tx)`. The brief blob must exist; pass
- * `ensureBrief` so the primitive creates it BEFORE any lease. No
- * `leaseConflict` option: the round pair's raw error propagation is pinned.
+ * private 30s leases retried together under one conflict budget, so concurrent
+ * cross-blob edits serialize. `fn` receives `(roundLeaseId, briefLeaseId, tx)`.
+ * The brief blob must exist; pass `ensureBrief` so the primitive creates it
+ * BEFORE any lease. No `leaseConflict` option: the round pair's raw error
+ * propagation is pinned.
  */
 export async function withRoundAndBriefLease<T>(
   roundId: string,

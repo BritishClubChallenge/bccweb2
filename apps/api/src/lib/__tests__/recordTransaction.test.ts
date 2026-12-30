@@ -9,15 +9,20 @@
  *     private container before public, then path) independent of caller order;
  *   - validation before any ensure/lease (duplicate path, unsafe path,
  *     compensable record without reconcile options);
- *   - every `ensure` runs exactly once, in sorted order, before any lease;
+ *   - every `ensure` runs exactly once, in sorted order, before any lease and
+ *     before the single retry loop (plain lease primitives in sorted order,
+ *     `withLeaseConflictRetry` once for retry and never for `lease: "plain"`);
  *   - all leases are held for the body and released in reverse order;
  *   - `tx.leaseId`/`tx.write` reject unknown paths; `tx.write` passes the held
  *     lease id and returns the callback's value;
  *   - lease-conflict translation only on opt-in, and never for an HttpError;
- *   - lazy raw-byte snapshots of compensable private/public records, byte-exact
- *     reverse-order restore with the raw upload options, a throwing first write
- *     left uncompensated, non-compensable records left untouched, and one
- *     reconcile event with the original error always rethrown.
+ *   - lazy raw-byte snapshots of compensable private/public records shared by
+ *     concurrent same-path writes, byte-exact reverse-order restore with the
+ *     raw upload options, in-flight write settlement before compensation or a
+ *     successful return (a rejected floating write fails a successful body),
+ *     a throwing first write left uncompensated, non-compensable records left
+ *     untouched, and one reconcile event with the original error always
+ *     rethrown.
  *
  * Spy hygiene: every BlobLeaseClient/BlockBlobClient spy is created after the
  * fixtures are seeded, and its call arguments are snapshotted immediately after
@@ -217,7 +222,8 @@ describe("runTransaction ensure and leases", () => {
     const ensureZeta = vi.fn(async () => {
       await writePrivateBlob(zetaBlob, { kind: "zeta" }, undefined, { ifNoneMatch: "*" });
     });
-    const leaseSpy = vi.spyOn(blob, "withPrivateLeaseRetry");
+    const plainLeaseSpy = vi.spyOn(blob, "withPrivateLease");
+    const conflictRetrySpy = vi.spyOn(blob, "withLeaseConflictRetry");
     const acquireSpy = vi.spyOn(BlobLeaseClient.prototype, "acquireLease");
 
     const result = await runTransaction(
@@ -238,8 +244,40 @@ describe("runTransaction ensure and leases", () => {
     expect(ensureZeta.mock.invocationCallOrder[0]).toBeLessThan(
       acquireSpy.mock.invocationCallOrder[0],
     );
-    expect(leaseSpy.mock.calls.map(([path]) => path)).toEqual([alphaBlob, zetaBlob]);
+    expect(plainLeaseSpy.mock.calls.map(([path]) => path)).toEqual([alphaBlob, zetaBlob]);
+    expect(conflictRetrySpy).toHaveBeenCalledTimes(1);
     expect(leasePaths(acquireSpy.mock.instances)).toEqual([alphaBlob, zetaBlob]);
+  });
+
+  test("runs ensure once before the single retry loop even when contention retries the attempt", async () => {
+    const id = randomUUID();
+    const path = `retry-ensure-${id}.json`;
+    await writePrivateBlob(path, { kind: "item" });
+    const ensure = vi.fn(async () => undefined);
+    const leaseClient = await holdOutOfBandLease(path);
+    const releaseTimer = setTimeout(() => {
+      void leaseClient.releaseLease().catch(() => undefined);
+    }, 40);
+    const conflictRetrySpy = vi.spyOn(blob, "withLeaseConflictRetry");
+    const acquireSpy = vi.spyOn(BlobLeaseClient.prototype, "acquireLease");
+    let bodyCalls = 0;
+
+    try {
+      await expect(
+        runTransaction([{ path, container: "private", ensure }], async () => {
+          bodyCalls += 1;
+          return "after-retry";
+        }),
+      ).resolves.toBe("after-retry");
+    } finally {
+      clearTimeout(releaseTimer);
+      await leaseClient.releaseLease().catch(() => undefined);
+    }
+
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(bodyCalls).toBe(1);
+    expect(conflictRetrySpy).toHaveBeenCalledTimes(1);
+    expect(acquireSpy.mock.calls.length).toBeGreaterThan(1);
   });
 
   test("holds every lease during the body and releases in reverse order on a throw", async () => {
@@ -310,6 +348,7 @@ describe("runTransaction ensure and leases", () => {
     await writePrivateBlob(path, { kind: "item" });
     const plainSpy = vi.spyOn(blob, "withPrivateLease");
     const retrySpy = vi.spyOn(blob, "withPrivateLeaseRetry");
+    const conflictRetrySpy = vi.spyOn(blob, "withLeaseConflictRetry");
     const acquireSpy = vi.spyOn(BlobLeaseClient.prototype, "acquireLease");
 
     await expect(
@@ -318,6 +357,7 @@ describe("runTransaction ensure and leases", () => {
 
     expect(plainSpy).toHaveBeenCalledTimes(1);
     expect(retrySpy).not.toHaveBeenCalled();
+    expect(conflictRetrySpy).not.toHaveBeenCalled();
     expect(acquireSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -830,5 +870,136 @@ describe("runTransaction compensation", () => {
       (await getPrivateBlockBlobClient(path).downloadToBuffer()).toString("utf-8"),
     );
     expect(stored).toEqual({ value: "mutated" });
+  });
+
+  test("concurrent writes to one compensable record share the pre-first-write snapshot", async () => {
+    const id = randomUUID();
+    const path = `comp-concurrent-${id}.json`;
+    await writePrivateBlob(path, { value: "original" });
+    const original = await getPrivateBlockBlobClient(path).downloadToBuffer();
+    const actualDownload: (this: BlockBlobClient) => Promise<Buffer> =
+      BlockBlobClient.prototype.downloadToBuffer;
+    let firstWriteDone: () => void = () => undefined;
+    const firstWriteGate = new Promise<void>((resolve) => {
+      firstWriteDone = resolve;
+    });
+    let downloadCalls = 0;
+    const downloadSpy = vi
+      .spyOn(BlockBlobClient.prototype, "downloadToBuffer")
+      .mockImplementation(function (this: BlockBlobClient) {
+        downloadCalls += 1;
+        if (downloadCalls > 1) {
+          return firstWriteGate.then(() => actualDownload.call(this));
+        }
+        return actualDownload.call(this);
+      });
+    const bodyError = new Error("body boom after concurrent writes");
+
+    await expect(
+      runTransaction(
+        [{ path, container: "private", compensable: true }],
+        async (tx) => {
+          await Promise.all([
+            tx.write(path, async (leaseId) => {
+              await writePrivateBlob(path, { value: "first" }, leaseId);
+              firstWriteDone();
+            }),
+            tx.write(path, async (leaseId) => {
+              await writePrivateBlob(path, { value: "second" }, leaseId);
+            }),
+          ]);
+          throw bodyError;
+        },
+        { reconcile: { event: "test.crossBlobReconcileRequired", properties: { roundId: "round-1" } } },
+      ),
+    ).rejects.toBe(bodyError);
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    expect(await getPrivateBlockBlobClient(path).downloadToBuffer()).toEqual(original);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
+  });
+
+  test("waits for a delayed floating write before restoring and releasing leases", async () => {
+    const id = randomUUID();
+    const path = `comp-inflight-${id}.json`;
+    await writePrivateBlob(path, { value: "original" });
+    const original = await getPrivateBlockBlobClient(path).downloadToBuffer();
+    const uploadSpy = vi.spyOn(BlockBlobClient.prototype, "upload");
+    let releaseLateWrite: () => void = () => undefined;
+    const lateWriteGate = new Promise<void>((resolve) => {
+      releaseLateWrite = resolve;
+    });
+    const releaseTimer = setTimeout(() => releaseLateWrite(), 30);
+    const bodyError = new Error("body failed while a write was still in flight");
+
+    try {
+      await expect(
+        runTransaction(
+          [{ path, container: "private", compensable: true }],
+          async (tx) => {
+            void tx.write(path, async (leaseId) => {
+              await lateWriteGate;
+              await writePrivateBlob(path, { value: "late-write" }, leaseId);
+            });
+            throw bodyError;
+          },
+          {
+            reconcile: {
+              event: "test.crossBlobReconcileRequired",
+              properties: { roundId: "round-1" },
+            },
+          },
+        ),
+      ).rejects.toBe(bodyError);
+    } finally {
+      clearTimeout(releaseTimer);
+    }
+
+    const uploads = uploadSpy.mock.calls.map((call, index) => ({
+      data: Buffer.from(call[0]),
+      options: call[2],
+      path: blobPathFromUrl((uploadSpy.mock.instances[index] as BlockBlobClient).url),
+    }));
+    expect(uploads.map((upload) => upload.path)).toEqual([path, path]);
+    expect(JSON.parse(uploads[0]?.data.toString("utf-8") ?? "null")).toEqual({
+      value: "late-write",
+    });
+    expect(uploads[1]?.data).toEqual(original);
+    expect(uploads[1]?.options?.conditions?.leaseId?.length).toBeGreaterThan(0);
+    expect(await getPrivateBlockBlobClient(path).downloadToBuffer()).toEqual(original);
+    expect(
+      (await getPrivateContainer().getBlobClient(path).getProperties()).leaseState,
+    ).toBe("available");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uploadSpy).toHaveBeenCalledTimes(2);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
+  });
+
+  test("a rejected floating write fails an otherwise successful body and restores written records", async () => {
+    const id = randomUUID();
+    const path = `comp-floating-reject-${id}.json`;
+    await writePrivateBlob(path, { value: "original" });
+    const original = await getPrivateBlockBlobClient(path).downloadToBuffer();
+    const writeError = new Error("floating write failed");
+
+    await expect(
+      runTransaction(
+        [{ path, container: "private", compensable: true }],
+        async (tx) => {
+          await tx.write(path, async (leaseId) => {
+            await writePrivateBlob(path, { value: "mutated" }, leaseId);
+          });
+          void tx.write(path, async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            throw writeError;
+          });
+          return "body-success";
+        },
+        { reconcile: { event: "test.crossBlobReconcileRequired", properties: { roundId: "round-1" } } },
+      ),
+    ).rejects.toBe(writeError);
+
+    expect(await getPrivateBlockBlobClient(path).downloadToBuffer()).toEqual(original);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
   });
 });

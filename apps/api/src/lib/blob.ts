@@ -268,31 +268,22 @@ function leaseRetryBackoffMs(attempt: number): number {
   return Math.random() * exp;
 }
 
-export async function withLeaseRetry(
-  path: string,
-  fn: (leaseId: string) => Promise<unknown>
-): Promise<void> {
-  for (let attempt = 1; attempt <= LEASE_RETRY_MAX_ATTEMPTS; attempt += 1) {
-    try {
-      await withLease(path, fn);
-      return;
-    } catch (err) {
-      const statusCode = (err as { statusCode?: number }).statusCode;
-      if (statusCode !== 409 && statusCode !== 412) throw err;
-      if (attempt === LEASE_RETRY_MAX_ATTEMPTS) throw err;
-      await new Promise((r) => setTimeout(r, leaseRetryBackoffMs(attempt)));
-    }
-  }
-}
-
-export async function withPrivateLeaseRetry<T>(
-  path: string,
-  fn: (leaseId: string) => Promise<T>
+/**
+ * Run `fn` and retry it on a 409/412 lease conflict, up to
+ * `LEASE_RETRY_MAX_ATTEMPTS` attempts, sleeping a full-jitter capped
+ * exponential backoff between attempts. Any other error (or the final
+ * conflict once the budget is exhausted) is rethrown with its original
+ * identity. This is the single retry rule; the lease helpers and the
+ * transaction primitive both run their whole attempt inside it instead of
+ * nesting retries per lease.
+ */
+export async function withLeaseConflictRetry<T>(
+  fn: () => Promise<T>
 ): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= LEASE_RETRY_MAX_ATTEMPTS; attempt += 1) {
     try {
-      return await withPrivateLease(path, fn);
+      return await fn();
     } catch (err) {
       const statusCode = (err as { statusCode?: number }).statusCode;
       if (statusCode !== 409 && statusCode !== 412) throw err;
@@ -303,6 +294,22 @@ export async function withPrivateLeaseRetry<T>(
     }
   }
   throw lastErr;
+}
+
+export async function withLeaseRetry(
+  path: string,
+  fn: (leaseId: string) => Promise<unknown>
+): Promise<void> {
+  await withLeaseConflictRetry(async () => {
+    await withLease(path, fn);
+  });
+}
+
+export async function withPrivateLeaseRetry<T>(
+  path: string,
+  fn: (leaseId: string) => Promise<T>
+): Promise<T> {
+  return withLeaseConflictRetry(() => withPrivateLease(path, fn));
 }
 
 async function withLeaseOnClient<T>(

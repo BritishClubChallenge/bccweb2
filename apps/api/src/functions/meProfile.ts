@@ -36,6 +36,7 @@ import {
   getPrivateBlobClient,
   writeBlob,
   withLeaseRetry,
+  withPrivateLeaseRetry,
 } from "../lib/blob.js";
 import { readJson, writePrivateJson } from "../lib/blobJson.js";
 import {
@@ -247,18 +248,20 @@ async function linkUserToPilot(
   clubId: string | null
 ): Promise<void> {
   const userPath = `users/${userId}.json`;
-  const user: User = await readJson(
-    getPrivateBlobClient(userPath),
-    UserSchema,
-    userPath,
-  );
-  const updated: User = {
-    ...user,
-    pilotId,
-    clubId: clubId ?? user.clubId,
-    roles: user.roles.includes("Pilot") ? user.roles : [...user.roles, "Pilot"],
-  };
-  await writePrivateJson(userPath, UserSchema, updated);
+  await withPrivateLeaseRetry(userPath, async (leaseId) => {
+    const user: User = await readJson(
+      getPrivateBlobClient(userPath),
+      UserSchema,
+      userPath,
+    );
+    const updated: User = {
+      ...user,
+      pilotId,
+      clubId: clubId ?? user.clubId,
+      roles: user.roles.includes("Pilot") ? user.roles : [...user.roles, "Pilot"],
+    };
+    await writePrivateJson(userPath, UserSchema, updated, leaseId);
+  });
 }
 
 async function removePilotFromIndex(pilotId: string): Promise<void> {

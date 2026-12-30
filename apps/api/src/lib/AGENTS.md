@@ -57,8 +57,11 @@ don't re-read the source.
 - `writePrivateBlob(path,data,leaseId?,{ifNoneMatch?})` — `ifNoneMatch:"*"` = create-only.
 - `ensureJsonIndexBlob` / `ensurePrivateJsonIndexBlob(path,seed)` — create-only seed (409/412 = no-op).
 - `withLease` / `withPrivateLease(path, fn)` — 30s lease, passes `leaseId`, best-effort release.
-- `...LeaseRetry(...)` retries 409/412 conflicts; `...LeaseRenewing(...)` for long work →
-  throws `LeaseRenewalFailedError` if renew fails.
+- `withLeaseConflictRetry(fn)` is the one 409/412 retry rule (40 attempts, full-jitter
+  capped exponential backoff, original error identity on exhaustion).
+  `...LeaseRetry(...)` wraps `withLease`/`withPrivateLease` in it; a multi-record
+  transaction wraps its WHOLE attempt in it once instead of nesting per record.
+  `...LeaseRenewing(...)` for long work → throws `LeaseRenewalFailedError` if renew fails.
 - `resetBlobSingletons()` / `resetQueueSingletons()` — **test-only**; clear their local
   caches and the shared `storageClients.ts` caches so environment is re-read.
 - Gotcha: release failure is telemetry-only; the fn's result/error wins.
@@ -84,24 +87,32 @@ don't re-read the source.
   from `blob.ts` → `400 INVALID_BLOB_PATH`) and a `compensable` record without
   `opts.reconcile` all throw before any `ensure` or lease.
 - **Ensure**: every declared `ensure` runs once, in sorted record order, BEFORE any lease
-  (create-before-lease inside the primitive; schema-aware seeds stay at the call site).
-  `withRoundAndBriefLease` takes `ensureBrief` for the brief record, `mutatePureTrackEchoes`
-  passes `ensureBriefPlaceholder`, and the admin create-pilot endpoint seeds its two index
-  records through it.
-- **Leases**: acquired in sorted order through the existing
-  `withPrivateLease`/`withPrivateLeaseRetry`/`withLease`/`withLeaseRetry` primitives (full
-  path, no options), held for `body`, released in reverse order by their own `finally`s.
-  `tx.leaseId(path)` and `tx.write(path, fn)` reject a path outside the transaction with an
-  `Error`; `tx.write` runs `fn(leaseId)` under the held lease and returns its value.
+  and before the retry loop (create-before-lease inside the primitive; schema-aware seeds
+  stay at the call site). `withRoundAndBriefLease` takes `ensureBrief` for the brief record,
+  `mutatePureTrackEchoes` passes `ensureBriefPlaceholder`, and the admin create-pilot
+  endpoint seeds its two index records through it.
+- **Leases and retry budget**: leases are acquired in sorted order through the plain
+  `withPrivateLease`/`withLease` primitives (full path, no options), held for `body`, and
+  released in reverse order by their own `finally`s. When every record is retry-leased (the
+  default) the WHOLE acquisition+body attempt runs inside one `withLeaseConflictRetry`
+  call, so retries never multiply per record and a retry starts with fresh compensation
+  state; a `lease: "plain"` on ANY record means a single acquisition attempt with no retry
+  wrapper. `tx.leaseId(path)` and `tx.write(path, fn)` reject a path outside the transaction
+  with an `Error`; `tx.write` runs `fn(leaseId)` under the held lease and returns its value.
 - **Compensation**: `tx.write` snapshots a `compensable` record's raw bytes lazily before its
-  first write attempt (the record's container block client); a throwing first write marks
-  nothing written and discards the snapshot. On a later body failure every written
-  compensable record is restored in reverse write order under its still-held lease
-  (`upload(bytes, bytes.length, { blobHTTPHeaders: { blobContentType: "application/json" },
-  conditions: { leaseId } })`). A failed restore emits the caller-named event
-  (`reconcile.event`) with `{ ...reconcile.properties, roundWriteError, rollbackError }`
-  (error names) and the original body error always propagates. This module is the only API
-  site that calls `downloadToBuffer` for rollback and the only one that `trackEvent`s
+  first write attempt (the record's container block client), sharing one in-flight snapshot
+  promise per path (a rejected download is evicted so a later attempt can retry) and
+  registering each path as written at most once after its first successful write. A
+  throwing first write marks nothing written. Every `tx.write` started in the attempt
+  (including floating, unawaited ones) is tracked and settled before compensation or a
+  successful return; a rejected floating write becomes the transaction error when the body
+  otherwise succeeded. On a later failure every written compensable record is restored in
+  reverse write order under its still-held lease (`upload(bytes, bytes.length,
+  { blobHTTPHeaders: { blobContentType: "application/json" }, conditions: { leaseId } })`).
+  A failed restore emits the caller-named event (`reconcile.event`) with
+  `{ ...reconcile.properties, roundWriteError, rollbackError }` (error names) and the
+  original body error always propagates. This module is the only API site that calls
+  `downloadToBuffer` for rollback and the only one that `trackEvent`s
   `puretrack.crossBlobReconcileRequired`.
 - **Translation**: `translateLeaseConflict(err)` (409 → `HttpError(503, "LEASE_HELD",
   "Resource locked; retry shortly")`, 412 → `HttpError(503, "LEASE_LOST", "Resource lease
@@ -591,8 +602,9 @@ don't re-read the source.
   does NOT retry, so a lost race escapes
   as a non-404 non-`HttpError` and `translateStorageError` maps it to `500 INTERNAL`.
   `mutateRoundWithBrief`/`mutateRoundWithBriefOrRestore` take `withRoundAndBriefLease`
-  (`lib/recordTransaction.ts`), which runs both records through `withPrivateLeaseRetry`
-  (the 409/412 retry-with-backoff rule lives in `blob.ts:271-306`), so brief-complete and
+  (`lib/recordTransaction.ts`), which wraps the whole acquisition+body attempt in one
+  `withLeaseConflictRetry` (the 409/412 retry-with-backoff rule lives in
+  `blob.ts:259-314`), so brief-complete and
   lock don't pay this cost; unlock delegates its lease to `mutatePureTrackEchoes` (the
   same primitive). Making `round` acquisition retry without
   re-charging the limiter is [#293](https://github.com/BritishClubChallenge/bccweb2/issues/293).
