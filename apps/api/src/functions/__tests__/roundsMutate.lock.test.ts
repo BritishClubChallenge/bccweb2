@@ -14,7 +14,7 @@ import {
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { overrideSignaturePath, writeSignature, writeSignatureToPath } from "../../lib/signTofly/ledger.js";
-import * as pureTrack from "../../lib/puretrack.js";
+import * as pureTrackGroups from "../../lib/puretrackGroups.js";
 
 const blobWriteControl = vi.hoisted(() => ({
   failRoundAfterBriefWrite: false,
@@ -64,7 +64,7 @@ vi.mock("../../lib/briefPdf.js", async (importOriginal) => {
 
 import { enqueueBriefPdf, enqueuePureTrackGroupJob } from "../../lib/queue.js";
 import { setBriefPdfStatus } from "../../lib/briefPdf.js";
-import { setPureTrackStatus } from "../../lib/puretrackStatus.js";
+import { claimPureTrackAttempt, markPureTrackReady } from "../../lib/puretrackStatus.js";
 import "../roundsMutate.js";
 
 interface Ctx {
@@ -78,6 +78,12 @@ interface Ctx {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function requiredAttemptId(round: Round): string {
+  const attemptId = round.pureTrack?.attemptId;
+  if (attemptId === undefined) throw new Error("round fixture has no PureTrack attemptId");
+  return attemptId;
+}
 
 async function seedBriefCompleteRound(opts: { seedSignature?: boolean } = {}): Promise<Ctx> {
   const built = await buildRound({
@@ -213,7 +219,7 @@ describe("lockRound async brief PDF queue", () => {
 
   it("relock clears stale PureTrack echoes before building the brief and enqueues pending jobs", async () => {
     const ctx = await seedBriefCompleteRound();
-    const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
+    const createPureTrackGroupsSpy = vi.spyOn(pureTrackGroups, "createPureTrackGroups");
     await writePrivateJson(`round-briefs/${ctx.roundId}.json`, frozenBrief(ctx));
     vi.mocked(enqueuePureTrackGroupJob).mockImplementationOnce(async (job) => {
       const committed = await readPrivateJson<Round>(`rounds/${job.roundId}.json`);
@@ -268,9 +274,9 @@ describe("lockRound async brief PDF queue", () => {
       await lock(ctx);
       const round = await readRequiredRound(ctx.roundId);
       if (status === "processing") {
-        await setPureTrackStatus(ctx.roundId, "processing", {
-          expectAttemptId: round.pureTrack?.attemptId,
-          fromStatuses: ["pending"],
+        await claimPureTrackAttempt(ctx.roundId, {
+          attemptId: requiredAttemptId(round),
+          ownerToken: "test-owner",
         });
       }
       const roundBefore = await readPrivateBytes(roundPath);
@@ -298,9 +304,14 @@ describe("lockRound async brief PDF queue", () => {
     await seedCurrentSignature(ctx);
     await lock(ctx);
     const locked = await readRequiredRound(ctx.roundId);
-    await setPureTrackStatus(ctx.roundId, "ready", {
-      expectAttemptId: locked.pureTrack?.attemptId,
-      fromStatuses: ["pending"],
+    const readyAttemptId = requiredAttemptId(locked);
+    await claimPureTrackAttempt(ctx.roundId, {
+      attemptId: readyAttemptId,
+      ownerToken: "test-owner",
+    });
+    await markPureTrackReady(ctx.roundId, {
+      attemptId: readyAttemptId,
+      ownerToken: "test-owner",
     });
     const readyRound = await readRequiredRound(ctx.roundId);
     readyRound.pureTrackGroupId = 200;
@@ -376,9 +387,14 @@ describe("lockRound async brief PDF queue", () => {
     await writePrivateJson(briefPath, frozenBrief(ctx));
     await lock(ctx);
     const locked = await readRequiredRound(ctx.roundId);
-    await setPureTrackStatus(ctx.roundId, "ready", {
-      expectAttemptId: locked.pureTrack?.attemptId,
-      fromStatuses: ["pending"],
+    const readyAttemptId = requiredAttemptId(locked);
+    await claimPureTrackAttempt(ctx.roundId, {
+      attemptId: readyAttemptId,
+      ownerToken: "test-owner",
+    });
+    await markPureTrackReady(ctx.roundId, {
+      attemptId: readyAttemptId,
+      ownerToken: "test-owner",
     });
     const readyRound = await readRequiredRound(ctx.roundId);
     readyRound.pureTrackGroupId = 200;

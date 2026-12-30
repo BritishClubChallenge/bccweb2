@@ -20,7 +20,7 @@ import {
   readPrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
-import { setPureTrackStatus } from "../../lib/puretrackStatus.js";
+import { markPureTrackFailed } from "../../lib/puretrackStatus.js";
 import { mutationRateLimit, resetAllBuckets } from "../../lib/rateLimit.js";
 import type { CallSiteCase } from "./issue8EvidenceHarness.js";
 import {
@@ -160,7 +160,12 @@ async function seedRoundAt(
   if (status === "Locked") {
     // unlockRound's gate blocks a pending/processing PureTrack attempt; the
     // worker is not running in tests, so mark the attempt terminal.
-    await setPureTrackStatus(built.round.id, "failed", { error: "enqueue_failed" });
+    const pureTrackAttemptId = built.round.pureTrack?.attemptId;
+    if (pureTrackAttemptId === undefined) throw new Error("round fixture has no PureTrack attemptId");
+    await markPureTrackFailed(built.round.id, {
+      attemptId: pureTrackAttemptId,
+      error: "enqueue_failed",
+    });
   }
   return { round: built.round, clubId };
 }

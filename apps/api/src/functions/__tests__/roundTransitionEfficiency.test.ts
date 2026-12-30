@@ -36,7 +36,7 @@ import {
   readPrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
-import { setPureTrackStatus } from "../../lib/puretrackStatus.js";
+import { markPureTrackFailed } from "../../lib/puretrackStatus.js";
 
 // ─── Counting seams ───────────────────────────────────────────────────────────
 
@@ -117,13 +117,22 @@ const CASES = SPECS.map((spec) => [spec.handler, spec] as const);
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
+function requiredAttemptId(round: Round): string {
+  const attemptId = round.pureTrack?.attemptId;
+  if (attemptId === undefined) throw new Error("round fixture has no PureTrack attemptId");
+  return attemptId;
+}
+
 /** Seed a round parked at `status` through the real transition handlers. */
 async function seedRoundAt(status: RoundStatus): Promise<Round> {
   const built = await buildRound({ state: status });
   if (status === "Locked") {
     // unlockRound's gate blocks a pending/processing PureTrack attempt; the
     // worker is not running in tests, so mark the attempt terminal.
-    await setPureTrackStatus(built.round.id, "failed", { error: "enqueue_failed" });
+    await markPureTrackFailed(built.round.id, {
+      attemptId: requiredAttemptId(built.round),
+      error: "enqueue_failed",
+    });
   }
   return built.round;
 }

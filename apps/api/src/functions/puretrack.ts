@@ -39,13 +39,12 @@ import {
 import {
   acquirePureTrackMutationGuard,
   assertPureTrackGuardOwned,
-  PURETRACK_STALE_GUARD_MS,
   releasePureTrackGuard,
 } from "../lib/puretrackGuard.js";
 import { isCoord } from "../lib/roundAuth.js";
 import { roundsPrefix } from "../lib/roundPaths.js";
 import { readRoundOrInternalError } from "../lib/roundRecord.js";
-import { mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
+import { markPureTrackFailed, mutatePureTrackEchoes, requestPureTrackAttempt } from "../lib/puretrackStatus.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
 import { enqueuePureTrackGroupJob } from "../lib/queue.js";
 import { getContainerClient } from "../lib/blob.js";
@@ -206,12 +205,9 @@ async function createPureTrackGroupsHandler(
   await mutationRateLimit(req, caller, "createPureTrackGroups", "heavy");
 
   const attemptId = randomUUID();
-  const { updated, previousStatus } = await setPureTrackStatus(id, "pending", {
-    newAttemptId: attemptId,
+  const { updated, previousStatus } = await requestPureTrackAttempt(id, {
+    attemptId,
     requestedBy: caller.userId,
-    requireRoundStatuses: ["Locked", "Complete"],
-    rejectStatuses: ["pending", "processing"],
-    supersedeRejectedAfterMs: PURETRACK_STALE_GUARD_MS,
   });
   if (!updated) {
     if (previousStatus === "pending" || previousStatus === "processing") {
@@ -231,11 +227,7 @@ async function createPureTrackGroupsHandler(
   try {
     await enqueuePureTrackGroupJob({ roundId: id, attemptId });
   } catch (error: unknown) {
-    await setPureTrackStatus(id, "failed", {
-      error: "enqueue_failed",
-      expectAttemptId: attemptId,
-      fromStatuses: ["pending", "processing"],
-    }).catch(() => {});
+    await markPureTrackFailed(id, { attemptId, error: "enqueue_failed" }).catch(() => {});
     throw error;
   }
 

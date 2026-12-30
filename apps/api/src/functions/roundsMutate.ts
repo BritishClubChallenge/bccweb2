@@ -71,7 +71,7 @@ import { setBriefPdfStatus } from "../lib/briefPdf.js";
 import { enqueueBriefPdf, enqueuePureTrackGroupJob } from "../lib/queue.js";
 import {
   clearPureTrackEchoes,
-  setPureTrackStatus,
+  markPureTrackFailed,
 } from "../lib/puretrackStatus.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { findUnaccountedSlots, roundGateError } from "../lib/roundGates.js";
@@ -714,10 +714,9 @@ async function enqueueLockJobs(roundId: string, round: Round, pdfAttemptId: stri
       attemptId: pureTrackAttemptId,
     });
   } catch {
-    await setPureTrackStatus(roundId, "failed", {
+    await markPureTrackFailed(roundId, {
+      attemptId: pureTrackAttemptId,
       error: "enqueue_failed",
-      expectAttemptId: pureTrackAttemptId,
-      fromStatuses: ["pending", "processing"],
     }).catch(() => undefined);
     const recovered = await readRoundOrNull(roundId).catch(() => undefined);
     if (recovered?.pureTrack !== undefined) round.pureTrack = recovered.pureTrack;
