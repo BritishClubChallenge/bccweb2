@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { BlockBlobClient } from "@azure/storage-blob";
 import type { User, UserIndex, Pilot, Round, Club, ClubTeam, Site, Config, WingClass, RoundStatus } from "@bccweb/types";
 import type { HttpResponseInit } from "@azure/functions";
@@ -174,7 +174,11 @@ export async function makeUser(
     if (!token) throw new Error("authRegister did not send a verification URL");
     await expectOk(
       "authVerifyEmail",
-      makeRequest({ method: "GET", query: { token } }),
+      makeRequest({
+        method: "GET",
+        query: { token },
+        headers: { "x-forwarded-for": `${randomUUID()}.seed-verify` },
+      }),
       [200],
     );
   }
@@ -403,6 +407,10 @@ export interface SeedSiteOptions {
   id?: string;
   name?: string;
   clubId?: string;
+  parkingW3W?: string;
+  briefingW3W?: string;
+  takeOffW3W?: string;
+  guideUrl?: string;
 }
 
 export async function makeSite(
@@ -416,6 +424,10 @@ export async function makeSite(
         name: overrides.name ?? "Test Site",
         clubId: overrides.clubId ?? randomUUID(),
         status: "Active",
+        parkingW3W: overrides.parkingW3W,
+        briefingW3W: overrides.briefingW3W,
+        takeOffW3W: overrides.takeOffW3W,
+        guideUrl: overrides.guideUrl,
       },
     }),
   );
@@ -466,4 +478,26 @@ export async function makeConfig(
       body: overrides,
     }),
   );
+}
+
+
+/**
+ * Ensure an active sign-to-fly wording exists for builders and sign-to-fly
+ * tests. Idempotent: an existing active pointer is left untouched.
+ */
+export async function ensureSignToFlyWording(): Promise<void> {
+  const active = await readPrivateJson<{ activeVersion: number }>(
+    "sign-to-fly/wording/active.json",
+  );
+  if (active) return;
+  const markdown = "Sign to fly wording";
+  const wording = {
+    version: 1,
+    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
+    markdown,
+    createdAt: new Date().toISOString(),
+    createdBy: "vitest",
+  };
+  await writePrivateJson("sign-to-fly/wording/1.json", wording);
+  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
 }
