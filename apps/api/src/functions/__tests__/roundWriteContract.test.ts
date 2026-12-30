@@ -20,6 +20,7 @@ import {
   readPrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
+import { setPureTrackStatus } from "../../lib/puretrackStatus.js";
 import { mutationRateLimit, resetAllBuckets } from "../../lib/rateLimit.js";
 import type { CallSiteCase } from "./issue8EvidenceHarness.js";
 import {
@@ -156,6 +157,11 @@ async function seedRoundAt(
 ): Promise<{ round: Round; clubId: string }> {
   const club = await makeClub({ id: clubId, name: "Test Club" });
   const built = await buildRound({ state: status, organisingClub: club });
+  if (status === "Locked") {
+    // unlockRound's gate blocks a pending/processing PureTrack attempt; the
+    // worker is not running in tests, so mark the attempt terminal.
+    await setPureTrackStatus(built.round.id, "failed", { error: "enqueue_failed" });
+  }
   return { round: built.round, clubId };
 }
 

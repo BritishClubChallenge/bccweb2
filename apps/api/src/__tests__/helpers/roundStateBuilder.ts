@@ -30,7 +30,6 @@ import {
 } from "./seed.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
 import { recomputeSeason } from "../../lib/recompute.js";
-import { setPureTrackStatus } from "../../lib/puretrackStatus.js";
 
 export type BuiltRoundState = RoundStatus;
 
@@ -584,11 +583,6 @@ export async function buildRound(spec: BuildRoundSpec = {}): Promise<BuiltRound>
 
   if (state === "Locked" || state === "Complete") {
     await transition("lock", "lockRound");
-    // Stabilize the fixture across storage adapters: the real PureTrack group
-    // worker is not running in tests. Azurite baseline left the lock's enqueue
-    // failed (queue absent); memory mode's queue sink accepts sends, so drive
-    // the same terminal failed state explicitly.
-    await setPureTrackStatus(roundId, "failed", { error: "enqueue_failed" });
 
     for (const team of teamsInternal) {
       const teamSpec = teamSpecs[teamsInternal.indexOf(team)];
