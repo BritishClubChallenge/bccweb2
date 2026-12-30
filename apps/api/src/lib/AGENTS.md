@@ -34,7 +34,7 @@ don't re-read the source.
   same calls); `blobStoreMemory.ts` implements the same contract in memory (bytes,
   conditions/ETags, leases with lazy expiry, metadata lowercasing, list order, append,
   copy). `blob.ts` selects the active adapter via `BLOB_STORAGE_ADAPTER`
-  (`az` default; `memory` test-only and allowed only when `NODE_ENV=test`), owns all
+  (`azure` default; `memory` test-only and allowed only when `NODE_ENV=test`), owns all
   container-name resolution/path guarding/lease retry rules, and exposes
   `getContainerClient("public"|"private")` as the only raw-container entry.
   `blobAdapterBoundary.test.ts` pins SDK runtime imports to `blobStoreAzure.ts` +

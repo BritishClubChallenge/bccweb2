@@ -107,6 +107,7 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
         expect(firstProps.metadata).toEqual({ a: "1", b: "2" });
         expect(firstProps.etag).toBe(first.etag);
         expect(firstProps.contentLength).toBe(3);
+        expect(firstProps.lastModified).toBeInstanceOf(Date);
 
         const second = await client.uploadData(Buffer.from("two"), {
           blobHTTPHeaders: { blobContentType: "application/json" },
@@ -116,6 +117,9 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
         expect(second.etag).not.toBe(first.etag);
         expect(secondProps.metadata).toEqual({ c: "3" });
         expect(secondProps.contentType).toBe("application/json");
+        expect((secondProps.lastModified?.getTime() ?? 0)).toBeGreaterThanOrEqual(
+          firstProps.lastModified?.getTime() ?? 0,
+        );
 
         await client.setMetadata({ d: "4" });
         const thirdProps = await client.getProperties();
