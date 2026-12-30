@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { BlockBlobClient } from "@azure/storage-blob";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Config, Flight, Round } from "@bccweb/types";
 import { ConfigSchema } from "@bccweb/schemas";
@@ -475,18 +474,21 @@ describe("uploadIgc — POST /rounds/{id}/teams/{teamId}/pilots/{place}/igc", ()
     if (!firstPath) throw new Error("first upload path missing");
     const cleanupStarted = deferred<void>();
     const allowCleanup = deferred<void>();
-    const originalDelete = BlockBlobClient.prototype.deleteIfExists;
+    const originalGetPrivate = blobModule.getPrivateBlockBlobClient;
     const deleteSpy = vi
-      .spyOn(BlockBlobClient.prototype, "deleteIfExists")
-      .mockImplementation(async function (
-        this: BlockBlobClient,
-        options: Parameters<BlockBlobClient["deleteIfExists"]>[0],
-      ) {
-        if (this.name === firstPath) {
+      .spyOn(blobModule, "getPrivateBlockBlobClient")
+      .mockImplementation((p: string) => {
+        const client = originalGetPrivate(p);
+        if (p !== firstPath) return client;
+        const wrapped = Object.create(client) as typeof client;
+        Reflect.set(wrapped, "deleteIfExists", async (options: unknown) => {
           cleanupStarted.resolve();
           await allowCleanup.promise;
-        }
-        return originalDelete.call(this, options);
+          return (client.deleteIfExists as (o: unknown) => Promise<unknown>)(
+            options,
+          );
+        });
+        return wrapped;
       });
 
     const secondUpload = invoke(
@@ -532,17 +534,17 @@ describe("uploadIgc — POST /rounds/{id}/teams/{teamId}/pilots/{place}/igc", ()
     const firstPath = (first.jsonBody as Flight).igcPath;
     if (!firstPath) throw new Error("first upload path missing");
     vi.mocked(enqueueIgcValidation).mockClear();
-    const originalDelete = BlockBlobClient.prototype.deleteIfExists;
+    const originalGetPrivate = blobModule.getPrivateBlockBlobClient;
     const deleteSpy = vi
-      .spyOn(BlockBlobClient.prototype, "deleteIfExists")
-      .mockImplementation(function (
-        this: BlockBlobClient,
-        options: Parameters<BlockBlobClient["deleteIfExists"]>[0],
-      ) {
-        if (this.name === firstPath) {
-          return Promise.reject(new Error("injected cleanup failure"));
-        }
-        return originalDelete.call(this, options);
+      .spyOn(blobModule, "getPrivateBlockBlobClient")
+      .mockImplementation((p: string) => {
+        const client = originalGetPrivate(p);
+        if (p !== firstPath) return client;
+        const wrapped = Object.create(client) as typeof client;
+        Reflect.set(wrapped, "deleteIfExists", () =>
+          Promise.reject(new Error("injected cleanup failure")),
+        );
+        return wrapped;
       });
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 

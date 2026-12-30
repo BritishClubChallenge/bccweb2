@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "crypto";
-import { BlockBlobClient } from "@azure/storage-blob";
 import type { PureTrackGroup, Round, RoundBrief } from "@bccweb/types";
 import { makeAuthRequest, invoke, invokeQueue } from "../../__tests__/helpers/api.js";
 import {
@@ -18,6 +17,7 @@ import {
   releasePureTrackGuard,
 } from "../../lib/puretrackGuard.js";
 import * as blobJson from "../../lib/blobJson.js";
+import * as blobModule from "../../lib/blob.js";
 
 const telemetryMock = vi.hoisted(() => {
   const trackEvent = vi.fn();
@@ -383,8 +383,23 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
     const record = await seedPureTrackGroupBlob({ roundId, externalId: "10" });
     mockPureTrack([{ id: 10, name: "Round group", slug: "round-group" }]);
     const storageError = Object.assign(new Error("injected storage failure"), { statusCode: 500 });
-    const downloadSpy = vi.spyOn(BlockBlobClient.prototype, "downloadToBuffer")
-      .mockRejectedValueOnce(storageError);
+    const originalGetContainerClient = blobModule.getContainerClient;
+    const downloadSpy = vi
+      .spyOn(blobModule, "getContainerClient")
+      .mockImplementation((kind) => {
+        const container = originalGetContainerClient(kind);
+        if (kind !== "private") return container;
+        const wrapped = Object.create(container) as typeof container;
+        Reflect.set(wrapped, "getBlockBlobClient", (path: string) => {
+          const client = container.getBlockBlobClient(path);
+          const wrappedClient = Object.create(client) as typeof client;
+          Reflect.set(wrappedClient, "downloadToBuffer", () =>
+            Promise.reject(storageError),
+          );
+          return wrappedClient;
+        });
+        return wrapped;
+      });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     // When
