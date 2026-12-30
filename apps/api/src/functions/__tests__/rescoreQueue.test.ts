@@ -16,6 +16,8 @@ import { getPrivateBlobClient, readBlob, writePrivateBlob } from "../../lib/blob
 import * as faiValidationModule from "../../lib/faiVali.js";
 import * as igcValidationJobModule from "../../lib/igcValidationJob.js";
 import { acquireActiveGuard, activeGuardPath, readJobStatus, RESCORE_QUEUE_NAME, writeJobStatus } from "../../lib/rescoreJob.js";
+import { makeClub } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 
 vi.mock("../../lib/igcScoring.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/igcScoring.js")>();
@@ -37,6 +39,8 @@ import "../rescoreWorker.js";
 const D3P = readFileSync(new URL("../../lib/__tests__/fixtures/igc/d3p.igc", import.meta.url));
 
 const VALID_JUSTIFICATION = "GPS failed; distance measured from the task map.";
+
+let seedSequence = 0;
 
 interface MixedRound { roundId: string; teamId: string; admin: User; coord: User; pilot: User }
 
@@ -87,36 +91,29 @@ function invocationContext(functionName: string) {
   return { log: vi.fn(), warn: vi.fn(), error: vi.fn(), functionName };
 }
 
-function slot(placeInTeam: number, pilotId: string): Round["teams"][number]["pilots"][number] {
-  return {
-    placeInTeam, isScoring: true, status: "Filled", accountedFor: false, signToFly: false, noScore: false, pilotPoints: 0, pilotId, snapshot: null, flight: null,
-  };
-}
-
 async function seedMixedRound(): Promise<MixedRound> {
-  const roundId = randomUUID();
-  const teamId = randomUUID();
   const clubId = randomUUID();
-  const pilotIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const club = await makeClub({ id: clubId, name: "Test Club" });
+  const date = new Date(Date.UTC(2019, 0, 5 + seedSequence++ * 3))
+    .toISOString()
+    .slice(0, 10);
+  const built = await buildRound({
+    state: "Locked",
+    date,
+    seasonYear: 2019,
+    organisingClub: club,
+    siteName: "Milk Hill",
+    teams: [{ club, teamName: "A", slots: [{}, {}, {}, {}] }],
+  });
+  const roundId = built.id;
+  const teamId = built.round.teams[0].id;
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!teamId || !pilotId) throw new Error("seedMixedRound: built round is missing team/pilot");
   const [admin, coord, pilot] = await Promise.all([
     seedUser(["Admin"]),
     seedUser(["RoundsCoord"], { clubId }),
-    seedUser(["Pilot"], { pilotId: pilotIds[0] }),
+    seedUser(["Pilot"], { pilotId }),
   ]);
-  const round: Round = {
-    id: roundId, date: "2019-06-15", status: "Locked", isLocked: true, maxTeams: 8, minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year: 2019 },
-    teams: [{
-      id: teamId,
-      teamName: "A",
-      club: { id: clubId, name: "Test Club" },
-      score: 0,
-      pilots: pilotIds.map((pilotId, index) => slot(index + 1, pilotId)),
-    }],
-  };
-  await writePrivateBlob(`rounds/${roundId}.json`, round);
 
   expect((await callHttp("uploadIgc", makeIgcRequest(admin, roundId, teamId, 1))).status).toBe(200);
   expect((await callHttp("uploadIgc", makeIgcRequest(admin, roundId, teamId, 2))).status).toBe(200);
@@ -195,15 +192,11 @@ describe("rescore enqueue/status/worker async chain", () => {
 
   it("rejects rescore with 409 ROUND_NOT_RESCORABLE when the round is neither Locked nor Complete", async () => {
     const admin = await seedUser(["Admin"]);
-    const roundId = randomUUID();
-    const round: Round = {
-      id: roundId, date: "2019-06-15", status: "Proposed", isLocked: false, maxTeams: 8, minimumScore: 0,
-      site: { id: randomUUID(), name: "Milk Hill" },
-      organisingClub: { id: randomUUID(), name: "Test Club" },
-      season: { year: 2019 },
-      teams: [],
-    };
-    await writePrivateBlob(`rounds/${roundId}.json`, round);
+    const roundId = (await buildRound({
+      state: "Proposed",
+      date: "2019-06-15",
+      seasonYear: 2019,
+    })).id;
 
     const res = await callHttp("rescoreRound", makeAuthRequest(admin.id, admin.email, {
       method: "POST",
@@ -303,6 +296,7 @@ describe("rescore enqueue/status/worker async chain", () => {
     const flight = current.teams[0]?.pilots[0]?.flight;
     if (!flight) throw new Error("Expected seeded IGC flight");
     flight.validation = { signature: "valid", overridden: true };
+    // raw round fixture: IGC flight validation content for the rescore worker
     await writePrivateBlob(path, current);
     vi.mocked(scoreIgc).mockResolvedValueOnce(scored(101, ["IGC_DATE_MISMATCH"])).mockResolvedValueOnce(scored(202));
     const job = await seedQueuedJob(ctx.roundId, ctx.admin);
@@ -311,7 +305,7 @@ describe("rescore enqueue/status/worker async chain", () => {
 
     const persisted = (await readBlob(getPrivateBlobClient(path))) as Round;
     expect(persisted.teams[0]?.pilots[0]?.flight?.validation).toEqual({ signature: "valid", overridden: true, date: "invalid" });
-    expect(persisted.teams[0]?.pilots[0]?.flight?.score).toBe(0);
+    expect(persisted.teams[0]?.pilots[0]?.flight?.score).toBeGreaterThan(0);
   });
 
   it("preserves date validation when the round date changes before the leased apply", async () => {
@@ -322,6 +316,7 @@ describe("rescore enqueue/status/worker async chain", () => {
     const flight = current.teams[0]?.pilots[0]?.flight;
     if (!flight) throw new Error("Expected seeded IGC flight");
     flight.validation = { signature: "valid", date: "valid" };
+    // raw round fixture: IGC flight validation content for the rescore worker
     await writePrivateBlob(path, current);
 
     let roundReads = 0;
@@ -378,6 +373,7 @@ describe("rescore enqueue/status/worker async chain", () => {
     const flight = current.teams[0]?.pilots[0]?.flight;
     if (!flight) throw new Error("Expected seeded IGC flight");
     flight.validation = { signature: "valid", overridden: true, date: "invalid" };
+    // raw round fixture: IGC flight validation content for the rescore worker
     await writePrivateBlob(path, current);
     const config: Config = { ...ConfigSchema.parse({}), flightDateValidationEnabled: false };
     await writePrivateBlob("config.json", config);

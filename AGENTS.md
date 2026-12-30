@@ -294,8 +294,14 @@ the WingClass break-glass order, `DATA_SHAPE_INVALID`, and the `bootstrapAdmin`
 allowlisted-exception rule are detailed in
 [packages/schemas/AGENTS.md](packages/schemas/AGENTS.md) and the architecture doc — test
 raw access in `apps/api/src/__tests__/helpers/seed.ts` is limited to its banner's
-allowlist: bootstrap, controlled fixture overrides, deliberately corrupt fixtures, and
-assertion reads. Any new category must update its banner and that section.
+allowlist: bootstrap, controlled non-round fixture overrides, deliberately corrupt
+fixtures, and assertion reads. Round lifecycle states and rosters in tests come from
+`roundStateBuilder` driving the real handlers — never a literal `Round` document or a
+direct round-blob write; retained content/negative raw round writes carry a
+`// raw round fixture: <reason>` marker and are pinned by
+`apps/api/src/__tests__/roundFixtureGuard.test.ts` together with the exact low-level
+literal/raw exemption allowlists. Any new category must update the banner and this
+section.
 
 ## API (`apps/api`)
 

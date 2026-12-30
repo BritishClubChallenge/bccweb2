@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "crypto";
 import { BlockBlobClient } from "@azure/storage-blob";
-import type { User, UserIndex, Pilot, Round, Club, ClubTeam, Site, Config, WingClass, RoundStatus } from "@bccweb/types";
+import type { User, UserIndex, Pilot, Club, ClubTeam, Site, Config, WingClass } from "@bccweb/types";
 import type { HttpResponseInit } from "@azure/functions";
 import type { AuthCredential } from "../../lib/authHelpers.js";
 import { signAccessToken } from "../../lib/authHelpers.js";
@@ -13,10 +13,14 @@ import { clearSentEmails, getLastVerificationUrl } from "./setup.js";
 import "../../index.js";
 
 // DIRECT BLOB ACCESS — permitted ONLY for: (1) bootstrapAdmin; (2) controlled
-// fixture overrides that handlers cannot express (IDs, teams, normalized state);
+// fixture overrides for entities other than the round lifecycle (IDs, pilots,
+// sites, clubs, legacy echoes, scoring snapshots) that handlers cannot express;
 // (3) deliberately corrupt fixtures in negative healing-layer tests; and
-// (4) assertion reads. Any other use is a bug. Keep packages/schemas/AGENTS.md
-// and docs/architecture/storage-and-queues.md aligned with this allowlist.
+// (4) assertion reads. Round lifecycle states and rosters come from
+// `roundStateBuilder` driving the real handlers, never a direct round write;
+// retained raw round writes in tests carry a `// raw round fixture: <reason>`
+// marker. Any other use is a bug. Keep packages/schemas/AGENTS.md and
+// docs/architecture/storage-and-queues.md aligned with this allowlist.
 
 async function writeJson<T>(
   containerFn: () => import("@azure/storage-blob").ContainerClient,
@@ -272,114 +276,6 @@ export async function makePilot(
   if (!overrides.id && firstName === createFirstName && lastName === createLastName) return created;
   await writePrivateJson(`pilots/${pilot.id}.json`, pilot);
   return pilot;
-}
-
-export interface SeedRoundOptions {
-  id?: string;
-  date?: string;
-  status?: Round["status"];
-  siteId?: string;
-  siteName?: string;
-  seasonYear?: number;
-  organisingClubId?: string;
-  organisingClubName?: string;
-  teams?: Round["teams"];
-}
-
-const seededSeasons = new Set<number>();
-
-async function ensureSeason(year: number): Promise<void> {
-  if (seededSeasons.has(year)) return;
-  const res = await invoke(
-    "createSeason",
-    await adminRequest({ method: "POST", body: { year, active: true } }),
-  );
-  if (![201, 409].includes(res.status ?? 200)) {
-    throw new Error(`createSeason returned ${res.status}: ${JSON.stringify(res.jsonBody)}`);
-  }
-  seededSeasons.add(year);
-}
-
-async function transitionRound(id: string, status: RoundStatus): Promise<Round> {
-  const order: RoundStatus[] = ["Proposed", "Confirmed", "BriefComplete", "Locked", "Complete"];
-  const target = order.indexOf(status);
-  if (target < 0 || status === "Proposed") {
-    const round = await readPrivateJson<Round>(`rounds/${id}.json`);
-    if (!round) throw new Error(`Round ${id} missing after createRound`);
-    return round;
-  }
-
-  let latest: Round | null = null;
-  const steps: Array<[RoundStatus, string]> = [
-    ["Confirmed", "confirmRound"],
-    ["BriefComplete", "briefCompleteRound"],
-    ["Locked", "lockRound"],
-    // completeRound 409s unless every Filled slot is accountedFor at this point — and the
-    // lockRound step above resets them all to false, so they must be re-swept AFTER it.
-    ["Complete", "completeRound"],
-  ];
-  for (const [stepStatus, handler] of steps) {
-    if (order.indexOf(stepStatus) > target) break;
-    latest = await expectJson<Round>(
-      handler,
-      await adminRequest({ method: "POST", params: { id } }),
-    );
-  }
-  if (!latest) throw new Error(`No transition run for ${status}`);
-  return latest;
-}
-
-export async function makeRound(
-  overrides: SeedRoundOptions = {},
-): Promise<Round> {
-  const seasonYear = overrides.seasonYear ?? 2025;
-  await ensureSeason(seasonYear);
-
-  const site = await makeSite({
-    id: overrides.siteId,
-    name: overrides.siteName ?? "Test Site",
-    clubId: overrides.organisingClubId,
-  });
-  let organisingClub: Club | undefined;
-  if (overrides.organisingClubId) {
-    organisingClub = await makeClub({
-      id: overrides.organisingClubId,
-      name: overrides.organisingClubName ?? "Test Club",
-    });
-  }
-
-  let round = await expectJson<Round>(
-    "createRound",
-    await adminRequest({
-      method: "POST",
-      body: {
-        date: overrides.date ?? "2025-06-15",
-        siteId: site.id,
-        seasonYear,
-        organisingClubId: organisingClub?.id,
-        maxTeams: 8,
-        minimumScore: 0,
-      },
-    }),
-  );
-
-  if (overrides.id || overrides.teams) {
-    const targetId = overrides.id ?? round.id;
-    if (targetId !== round.id) {
-      // createRound seeded the brief under the original id; relocate it so
-      // brief-complete (which now requires an existing brief) finds it.
-      const brief = await readPrivateJson<Record<string, unknown>>(`round-briefs/${round.id}.json`);
-      if (brief) await writePrivateJson(`round-briefs/${targetId}.json`, { ...brief, roundId: targetId });
-    }
-    round = {
-      ...round,
-      id: targetId,
-      ...(overrides.teams !== undefined && { teams: overrides.teams }),
-    };
-    await writePrivateJson(`rounds/${targetId}.json`, round);
-  }
-
-  return transitionRound(round.id, overrides.status ?? "Proposed");
 }
 
 export interface SeedClubOptions {

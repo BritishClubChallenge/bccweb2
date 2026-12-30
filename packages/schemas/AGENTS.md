@@ -65,5 +65,7 @@ touch a schema.
 - A new field must land here **before** API writes it in `enforce` mode (else it's stripped).
 - Schema-backed domain JSON uses schema helpers; documented operational/control records and
   justified raw lease/index operations are exceptions. Test raw access is limited by the banner in
-  `apps/api/src/__tests__/helpers/seed.ts` (bootstrap, controlled fixture overrides,
-  deliberately corrupt fixtures, and assertion reads).
+  `apps/api/src/__tests__/helpers/seed.ts` (bootstrap, controlled non-round fixture overrides,
+  deliberately corrupt fixtures, and assertion reads). Round lifecycle states/rosters come from
+  `roundStateBuilder` driving the real handlers; retained raw round writes carry the
+  `// raw round fixture: <reason>` marker and are pinned by `roundFixtureGuard.test.ts`.

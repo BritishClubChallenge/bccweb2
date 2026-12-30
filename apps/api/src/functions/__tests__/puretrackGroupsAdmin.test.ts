@@ -6,12 +6,13 @@ import { BlockBlobClient } from "@azure/storage-blob";
 import type { PureTrackGroup, Round, RoundBrief } from "@bccweb/types";
 import { makeAuthRequest, invoke, invokeQueue } from "../../__tests__/helpers/api.js";
 import {
+  makeClub,
   makeUser,
-  makeRound,
   privateBlobExists,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import {
   acquirePureTrackMutationGuard,
   releasePureTrackGuard,
@@ -84,11 +85,23 @@ async function seedPureTrackGroupBlob(
   return record;
 }
 
+async function seedRound(
+  opts: { clubId?: string; clubName?: string } = {},
+): Promise<string> {
+  const club = opts.clubId
+    ? await makeClub({ id: opts.clubId, name: opts.clubName ?? "Test Club" })
+    : undefined;
+  const built = await buildRound({
+    state: "Proposed",
+    ...(club ? { organisingClub: club } : {}),
+  });
+  return built.id;
+}
+
 describe("GET /api/manage/puretrack/groups", () => {
   it("Admin GET groups for roundId -> returns matching groups", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeRound({ id: roundId, organisingClubId: clubId });
+    const roundId = await seedRound({ clubId });
     const group = await seedPureTrackGroupBlob({ roundId });
     await seedPureTrackGroupBlob({ roundId: randomUUID() });
 
@@ -109,8 +122,7 @@ describe("GET /api/manage/puretrack/groups", () => {
 
   it("RoundsCoord scoped to round's club -> returns matching groups", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeRound({ id: roundId, organisingClubId: clubId, organisingClubName: "My Club" });
+    const roundId = await seedRound({ clubId, clubName: "My Club" });
     const group = await seedPureTrackGroupBlob({ roundId });
 
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId });
@@ -128,8 +140,7 @@ describe("GET /api/manage/puretrack/groups", () => {
 
   it("RoundsCoord wrong club -> 403", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeRound({ id: roundId, organisingClubId: clubId });
+    const roundId = await seedRound({ clubId });
     await seedPureTrackGroupBlob({ roundId });
 
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: randomUUID() });
@@ -144,8 +155,7 @@ describe("GET /api/manage/puretrack/groups", () => {
   });
 
   it("Pilot role -> 403", async () => {
-    const roundId = randomUUID();
-    await makeRound({ id: roundId });
+    const roundId = await seedRound();
 
     const { user } = await makeUser({ roles: ["Pilot"] });
     const req = makeAuthRequest(user.id, user.email, {
@@ -285,8 +295,7 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
   });
 
   it("deletes exact records and echoes while preserving frozen and scoring state", async () => {
-    const roundId = randomUUID();
-    await makeRound({ id: roundId });
+    const roundId = await seedRound();
     const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
     if (round === null) throw new Error("seeded round disappeared");
     round.scoring = {
@@ -320,6 +329,7 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
       attemptId: randomUUID(),
       updatedAt: "2026-07-13T00:00:00.000Z",
     };
+    // raw round fixture: PureTrack echoes and scoring snapshot for delete-clearing
     await writePrivateJson(`rounds/${roundId}.json`, round);
     const brief: RoundBrief = {
       roundId,
@@ -418,13 +428,13 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
   });
 
   it("clears successful ids before propagating a mid-batch failure", async () => {
-    const roundId = randomUUID();
-    await makeRound({ id: roundId });
+    const roundId = await seedRound();
     const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
     if (round === null) throw new Error("seeded round disappeared");
     round.pureTrackGroupId = 10;
     round.pureTrackGroupName = "Round group";
     round.pureTrackGroupSlug = "round-group";
+    // raw round fixture: PureTrack echo for mid-batch delete clearing
     await writePrivateJson(`rounds/${roundId}.json`, round);
     await writePrivateJson(`round-briefs/${roundId}.json`, {
       roundId,
@@ -467,10 +477,8 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
 
   it("preserves ready state for rounds that do not reference the deleted id", async () => {
     // Given
-    const affectedRoundId = randomUUID();
-    const unaffectedRoundId = randomUUID();
-    await makeRound({ id: affectedRoundId });
-    await makeRound({ id: unaffectedRoundId });
+    const affectedRoundId = await seedRound();
+    const unaffectedRoundId = await seedRound();
     const affectedRound = await readPrivateJson<Round>(`rounds/${affectedRoundId}.json`);
     const unaffectedRound = await readPrivateJson<Round>(`rounds/${unaffectedRoundId}.json`);
     if (affectedRound === null || unaffectedRound === null) throw new Error("seeded round disappeared");
@@ -482,6 +490,7 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
     unaffectedRound.pureTrackGroupName = "Retained group";
     unaffectedRound.pureTrackGroupSlug = "retained-group";
     unaffectedRound.pureTrack = { status: "ready", attemptId: randomUUID(), updatedAt: new Date().toISOString() };
+    // raw round fixture: PureTrack ready echoes on affected and unaffected rounds
     await writePrivateJson(`rounds/${affectedRoundId}.json`, affectedRound);
     await writePrivateJson(`rounds/${unaffectedRoundId}.json`, unaffectedRound);
     await seedPureTrackGroupBlob({ roundId: affectedRoundId, externalId: "10" });
@@ -504,15 +513,15 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
   });
 
   it("serializes a consumer behind admin deletion so deleted echoes cannot become ready", async () => {
-    const roundId = randomUUID();
     const attemptId = randomUUID();
-    await makeRound({ id: roundId });
+    const roundId = await seedRound();
     const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
     if (round === null) throw new Error("seeded round disappeared");
     round.pureTrack = { status: "pending", attemptId, updatedAt: new Date().toISOString() };
     round.pureTrackGroupId = 10;
     round.pureTrackGroupName = "Round group";
     round.pureTrackGroupSlug = "round-group";
+    // raw round fixture: PureTrack echo for mid-batch delete clearing
     await writePrivateJson(`rounds/${roundId}.json`, round);
     await writePrivateJson(`round-briefs/${roundId}.json`, {
       roundId,
@@ -554,13 +563,13 @@ describe("POST /api/manage/puretrack/groups/delete", () => {
   });
 
   it("restores the exact brief state when the compensated round write fails", async () => {
-    const roundId = randomUUID();
-    await makeRound({ id: roundId });
+    const roundId = await seedRound();
     const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
     if (round === null) throw new Error("seeded round disappeared");
     round.pureTrackGroupId = 10;
     round.pureTrackGroupName = "Round group";
     round.pureTrackGroupSlug = "round-group";
+    // raw round fixture: PureTrack echo for the compensated-write rollback case
     await writePrivateJson(`rounds/${roundId}.json`, round);
     const brief: RoundBrief = {
       roundId,
