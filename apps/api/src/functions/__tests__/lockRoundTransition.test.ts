@@ -185,8 +185,8 @@ vi.mock("../../lib/telemetry.js", async (importOriginal) => {
   return { ...actual, getTelemetryClient: () => telemetryMock.client };
 });
 
-vi.mock("../../lib/blob.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../lib/blob.js")>();
+vi.mock("../../lib/recordTransaction.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/recordTransaction.js")>();
   return {
     ...actual,
     withRoundAndBriefLease: vi.fn(actual.withRoundAndBriefLease),
@@ -208,7 +208,7 @@ import { mutationRateLimit, resetAllBuckets } from "../../lib/rateLimit.js";
 import { updateRoundsIndex } from "../../lib/recompute.js";
 import { enqueueBriefPdf, enqueuePureTrackGroupJob } from "../../lib/queue.js";
 import { setBriefPdfStatus } from "../../lib/briefPdf.js";
-import { withRoundAndBriefLease } from "../../lib/blob.js";
+import { withRoundAndBriefLease } from "../../lib/recordTransaction.js";
 import { listSignaturesForRound } from "../../lib/signTofly/ledger.js";
 import "../roundsMutate.js";
 

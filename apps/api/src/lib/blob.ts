@@ -8,7 +8,6 @@ import type {
 } from "@azure/storage-blob";
 import { getTelemetryClient } from "./telemetry.js";
 import { assertSafeBlobPath } from "./blobPath.js";
-import { briefPath, roundPath } from "./roundPaths.js";
 import {
   getBlobServiceClient,
   resetStorageClientSingletons,
@@ -444,36 +443,6 @@ async function withLeaseRenewingOnClient<T>(
       throw new LeaseRenewalFailedError(path, renewalError);
     }
   }
-}
-
-// ─── withRoundAndBriefLease ─────────────────────────────────────────────────
-
-/**
- * Acquire BOTH the round lease and its brief lease for an atomic cross-blob
- * read-modify-write, in a FIXED order to prevent deadlock: the ROUND lease
- * (`rounds/{id}.json`) is taken FIRST, THEN the BRIEF lease
- * (`round-briefs/{id}.json`); on completion they release in reverse order
- * (brief, then round) via the nested `finally`s. Both are private 30s leases
- * that RETRY on 409/412 contention, so two concurrent cross-blob edits serialize
- * and both succeed rather than one failing. `fn` receives
- * `(roundLeaseId, briefLeaseId)`.
- *
- * The brief blob MUST already exist — you cannot lease a missing blob, so the
- * caller create-or-skips it (`writePrivateBlob(..., { ifNoneMatch: "*" })`)
- * BEFORE calling this. This is the single cross-blob lease primitive the brief
- * edit / brief-complete / signature flows route through, so the round→brief
- * ordering is defined in exactly one place. The round and brief paths come from
- * the `roundPaths.ts` leaf, which validates the id at build time.
- */
-export async function withRoundAndBriefLease<T>(
-  roundId: string,
-  fn: (roundLeaseId: string, briefLeaseId: string) => Promise<T>
-): Promise<T> {
-  return withPrivateLeaseRetry(roundPath(roundId), (roundLeaseId) =>
-    withPrivateLeaseRetry(briefPath(roundId), (briefLeaseId) =>
-      fn(roundLeaseId, briefLeaseId)
-    )
-  );
 }
 
 function trackLeaseTrace(

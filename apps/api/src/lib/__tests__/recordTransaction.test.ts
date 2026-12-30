@@ -40,7 +40,11 @@ import {
   writePrivateBlob,
 } from "../blob.js";
 import { HttpError } from "../http.js";
-import { runTransaction, translateLeaseConflict } from "../recordTransaction.js";
+import {
+  runTransaction,
+  translateLeaseConflict,
+  withRoundAndBriefLease,
+} from "../recordTransaction.js";
 
 const telemetry = vi.hoisted(() => ({
   trackEvent: vi.fn(),
@@ -317,6 +321,72 @@ describe("runTransaction ensure and leases", () => {
       clearTimeout(releaseTimer);
       await leaseClient.releaseLease().catch(() => undefined);
     }
+  });
+});
+
+describe("withRoundAndBriefLease over the primitive", () => {
+  test("runs ensureBrief before acquiring round then brief leases and passes the tx context", async () => {
+    const id = randomUUID();
+    const roundBlob = `rounds/${id}.json`;
+    const briefBlob = `round-briefs/${id}.json`;
+    await writePrivateBlob(roundBlob, { id });
+    const acquireSpy = vi.spyOn(BlobLeaseClient.prototype, "acquireLease");
+    const events: string[] = [];
+
+    const result = await withRoundAndBriefLease(
+      id,
+      async (roundLeaseId, briefLeaseId, tx) => {
+        events.push("body");
+        expect(roundLeaseId).toBe(tx.leaseId(roundBlob));
+        expect(briefLeaseId).toBe(tx.leaseId(briefBlob));
+        expect(briefLeaseId).not.toBe(roundLeaseId);
+        return "ok";
+      },
+      {
+        ensureBrief: async () => {
+          events.push("ensure");
+          await writePrivateBlob(briefBlob, { id }, undefined, { ifNoneMatch: "*" });
+        },
+      },
+    );
+
+    expect(result).toBe("ok");
+    expect(events).toEqual(["ensure", "body"]);
+    expect(leasePaths(acquireSpy.mock.instances)).toEqual([roundBlob, briefBlob]);
+  });
+
+  test("compensableBrief restores the brief bytes when a later tx.write fails", async () => {
+    const id = randomUUID();
+    const roundBlob = `rounds/${id}.json`;
+    const briefBlob = `round-briefs/${id}.json`;
+    await writePrivateBlob(roundBlob, { id });
+    await writePrivateBlob(briefBlob, { value: "original" });
+    const originalBrief = await getPrivateBlockBlobClient(briefBlob).downloadToBuffer();
+    const bodyError = new Error("round write failed");
+
+    await expect(
+      withRoundAndBriefLease(
+        id,
+        async (_roundLeaseId, _briefLeaseId, tx) => {
+          await tx.write(briefBlob, async (leaseId) => {
+            await writePrivateBlob(briefBlob, { value: "mutated" }, leaseId);
+          });
+          await tx.write(roundBlob, async () => {
+            throw bodyError;
+          });
+        },
+        {
+          compensableBrief: true,
+          reconcile: {
+            event: "test.crossBlobReconcileRequired",
+            properties: { roundId: id, operation: "lock" },
+          },
+        },
+      ),
+    ).rejects.toBe(bodyError);
+
+    expect(await getPrivateBlockBlobClient(briefBlob).downloadToBuffer()).toEqual(originalBrief);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
   });
 });
 

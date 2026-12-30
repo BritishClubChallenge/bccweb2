@@ -44,6 +44,7 @@ import {
   withPrivateLeaseRetry,
 } from "./blob.js";
 import { HttpError } from "./http.js";
+import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";
 
 export type TransactionContainer = "private" | "public";
@@ -89,6 +90,12 @@ export interface TransactionOptions {
    * into the shared 503 HttpErrors. Default: propagate unchanged.
    */
   readonly leaseConflict?: "http";
+  readonly reconcile?: TransactionReconcile;
+}
+
+export interface RoundAndBriefLeaseOptions {
+  readonly ensureBrief?: () => Promise<void>;
+  readonly compensableBrief?: boolean;
   readonly reconcile?: TransactionReconcile;
 }
 
@@ -284,6 +291,36 @@ export async function runTransaction<T>(
     }
     throw err;
   }
+}
+
+/**
+ * The round-and-brief joint lease, rebuilt over `runTransaction`: the round
+ * lease is acquired BEFORE the brief lease and released in reverse; both are
+ * private 30s retrying leases, so concurrent cross-blob edits serialize. `fn`
+ * receives `(roundLeaseId, briefLeaseId, tx)`. The brief blob must exist; pass
+ * `ensureBrief` so the primitive creates it BEFORE any lease. No
+ * `leaseConflict` option: the round pair's raw error propagation is pinned.
+ */
+export async function withRoundAndBriefLease<T>(
+  roundId: string,
+  fn: (roundLeaseId: string, briefLeaseId: string, tx: TransactionContext) => Promise<T>,
+  opts: RoundAndBriefLeaseOptions = {},
+): Promise<T> {
+  const roundBlobPath = roundPath(roundId);
+  const briefBlobPath = briefPath(roundId);
+  return runTransaction(
+    [
+      { path: roundBlobPath, container: "private" },
+      {
+        path: briefBlobPath,
+        container: "private",
+        ensure: opts.ensureBrief,
+        compensable: opts.compensableBrief,
+      },
+    ],
+    (tx) => fn(tx.leaseId(roundBlobPath), tx.leaseId(briefBlobPath), tx),
+    { reconcile: opts.reconcile },
+  );
 }
 
 /** 409 -> HttpError(503,"LEASE_HELD","Resource locked; retry shortly"),

@@ -11,10 +11,10 @@ import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
   withPrivateLease,
-  withRoundAndBriefLease,
 } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
 import type { PureTrackRoundResult } from "./puretrack.js";
+import { withRoundAndBriefLease } from "./recordTransaction.js";
 import type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
 import {
   ensureBriefPlaceholder,

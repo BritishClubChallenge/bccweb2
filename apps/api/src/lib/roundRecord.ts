@@ -41,10 +41,11 @@
 
 import type { Round, RoundBrief } from "@bccweb/types";
 import { BriefSchema, RoundSchema } from "@bccweb/schemas";
-import { getPrivateBlobClient, getPrivateBlockBlobClient, readBlob, withPrivateLease, withPrivateLeaseRenewing, withPrivateLeaseRetry, withRoundAndBriefLease } from "./blob.js";
+import { getPrivateBlobClient, getPrivateBlockBlobClient, readBlob, withPrivateLease, withPrivateLeaseRenewing, withPrivateLeaseRetry } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
 import { HttpError, isNotFound } from "./http.js";
 import { mutatePureTrackEchoes } from "./puretrackStatus.js";
+import { withRoundAndBriefLease } from "./recordTransaction.js";
 import { readBriefForLease } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 import { getTelemetryClient } from "./telemetry.js";

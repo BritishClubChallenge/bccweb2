@@ -145,9 +145,9 @@ describe("round store migration gate (issue #283, zero-allowlist in #284)", () =
       "functions/brief.ts",
       "functions/puretrack.ts",
       "functions/roundsMutate.ts",
-      "lib/blob.ts",
       "lib/briefPdf.ts",
       "lib/puretrackStatus.ts",
+      "lib/recordTransaction.ts",
       "lib/roundBrief.ts",
     ]);
   });
