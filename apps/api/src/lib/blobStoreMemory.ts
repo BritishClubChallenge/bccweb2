@@ -217,16 +217,17 @@ export function createInMemoryBlobStoreAdapter(): BlobStoreAdapter {
       async downloadToBuffer(offset = 0, count?: number, options?) {
         const entry = getExistingOrThrow();
         const conditions = options?.conditions;
-        if (conditions?.ifMatch !== undefined && entry.etag !== conditions.ifMatch) {
-          throw conditionNotMet();
-        }
-        if (conditions?.ifNoneMatch === "*") throw conditionNotMet();
+        // Lease validation precedes precondition checks (Azure order).
         if (
           conditions?.leaseId !== undefined &&
           (!isLeaseActive(entry) || entry.lease?.id !== conditions.leaseId)
         ) {
           throw leaseLost();
         }
+        if (conditions?.ifMatch !== undefined && entry.etag !== conditions.ifMatch) {
+          throw conditionNotMet();
+        }
+        if (conditions?.ifNoneMatch === "*") throw conditionNotMet();
         const start = offset;
         const end = count === undefined ? undefined : start + count;
         return Buffer.from(entry.bytes.subarray(start, end));

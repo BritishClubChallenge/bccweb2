@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
   getAzureNonMemoryFiles,
@@ -14,6 +16,12 @@ describe("test storage selection", () => {
     expect(overlap).toEqual([]);
     expect(new Set(azureEmulator).size).toBe(azureEmulator.length);
     expect(new Set(azureMocked).size).toBe(azureMocked.length);
+    for (const file of [...azureEmulator, ...azureMocked]) {
+      expect(
+        existsSync(fileURLToPath(new URL(`../../${file}`, import.meta.url))),
+        file,
+      ).toBe(true);
+    }
   });
 
   test("known emulator and mocked files resolve to their modes", () => {

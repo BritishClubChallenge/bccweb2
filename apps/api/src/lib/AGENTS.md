@@ -44,9 +44,8 @@ don't re-read the source.
   pair `BLOB_STORAGE_ACCOUNT_NAME` + `STORAGE_UMI_CLIENT_ID` selects the Function UMI.
   This workload identity is distinct from the staging OIDC operator identity used by
   scripts and deployment automation. In memory mode `getRuntimeQueueClient` returns the
-  test-only producer-only sink from `queueStoreMemory.ts` (records base64 sends, throws
-  on consumer operations, and like Azure fails 404 QueueNotFound until
-  `createIfNotExists`).
+  test-only producer-only sink from `queueStoreMemory.ts` (records base64 sends,
+  `createIfNotExists` no-op, throws on consumer operations).
 - `getBlobClient/getBlockBlobClient(path)` (public), `getPrivateBlobClient/...` (private).
   All four accessors call `assertSafeBlobPath(path)` first — the single choke point for
   every USER-INPUT-DERIVED path. Rules: non-empty path; every `/`-segment matches

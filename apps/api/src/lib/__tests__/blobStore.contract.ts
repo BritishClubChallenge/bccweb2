@@ -28,7 +28,8 @@ import {
 } from "../blob.js";
 import { readJson, writePrivateJson } from "../blobJson.js";
 import { BlobShapeError } from "../http.js";
-import { runTransaction } from "../recordTransaction.js";
+import { runTransaction, withRoundAndBriefLease } from "../recordTransaction.js";
+import { briefPath, roundPath } from "../roundPaths.js";
 
 export interface ContractTelemetryEvent {
   readonly name?: string;
@@ -137,8 +138,17 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
       });
 
       it("keeps the path guard in the facade", () => {
-        expect(() => getBlobClient("../evil.json")).toThrow();
-        expect(statusOf(() => getBlobClient("../evil.json"))).toBeTruthy();
+        let guardError: unknown;
+        try {
+          getBlobClient("../evil.json");
+        } catch (err: unknown) {
+          guardError = err;
+        }
+        expect(statusOf(guardError)).toMatchObject({
+          name: "HttpError",
+          code: "INVALID_BLOB_PATH",
+        });
+        expect((guardError as { status?: number }).status).toBe(400);
       });
     });
 
@@ -261,6 +271,17 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
             statusCode: 412,
             code: "LeaseIdMissing",
           });
+          // With the matching lease the create-only precondition still fails
+          // with BlobAlreadyExists (Azure/Azurite return 409 here).
+          const leaseAndCondition = await client
+            .uploadData(Buffer.from("v2"), {
+              conditions: { ifNoneMatch: "*", leaseId: id },
+            })
+            .catch((err: unknown) => err);
+          expect(statusOf(leaseAndCondition)).toMatchObject({
+            statusCode: 409,
+            code: "BlobAlreadyExists",
+          });
           return id;
         });
         expect(leaseId).toBeTruthy();
@@ -324,9 +345,24 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
           statusCode: 412,
         });
 
+        const wrongRenew = await client
+          .getBlobLeaseClient("wrong-lease")
+          .renewLease()
+          .catch((err: unknown) => err);
+        expect([409, 412]).toContain(statusOf(wrongRenew).statusCode);
+
         await leaseClient.renewLease();
         await leaseClient.releaseLease();
         expect((await client.getProperties()).leaseState).toBe("available");
+
+        const againLease = client.getBlobLeaseClient();
+        const secondLease = await againLease.acquireLease(30);
+        expect(secondLease.leaseId).toBeTruthy();
+        const wrongDelete = await client
+          .delete({ conditions: { leaseId: "wrong-lease" } })
+          .catch((err: unknown) => err);
+        expect(statusOf(wrongDelete)).toMatchObject({ statusCode: 412 });
+        await againLease.releaseLease();
 
         await client.deleteIfExists();
 
@@ -558,6 +594,105 @@ export function runBlobStoreContract(options: BlobStoreContractOptions): void {
         const restored = await readBlob(getPrivateBlobClient(path));
         expect(JSON.stringify(restored, null, 2)).toBe(original);
         await getPrivateBlobClient(path).deleteIfExists();
+      });
+
+      it("emits the reconcile event and rethrows the original error when restore fails", async () => {
+        const id = uid();
+        const path = `contract/tx-reconcile-${id}.json`;
+        await writePrivateBlob(path, { value: "before" });
+        telemetry.clear();
+
+        const failure = await runTransaction(
+          [{ path, container: "private", compensable: true }],
+          async (tx) => {
+            await tx.write(path, (leaseId) =>
+              writePrivateBlob(path, { value: "after" }, leaseId),
+            );
+            // Release the lease so the compensating restore itself fails.
+            await getPrivateBlockBlobClient(path)
+              .getBlobLeaseClient(tx.leaseId(path))
+              .releaseLease();
+            throw new Error("body boom");
+          },
+          { reconcile: { event: "contract.reconcile", properties: { path } } },
+        ).catch((err: unknown) => err);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe("body boom");
+        const event = telemetry.events.find(
+          (candidate) => candidate.name === "contract.reconcile",
+        );
+        expect(event).toBeTruthy();
+        expect(event?.properties).toMatchObject({
+          path,
+          roundWriteError: "Error",
+          rollbackError: "RestError",
+        });
+        await getPrivateBlobClient(path).deleteIfExists();
+      });
+
+      it("withRoundAndBriefLease leases round then brief, ensures first and rolls back", async () => {
+        const roundId = randomUUID();
+        const rp = roundPath(roundId);
+        const bp = briefPath(roundId);
+        await writePrivateBlob(rp, { status: "BriefComplete" });
+        await writePrivateBlob(bp, { version: "original" });
+
+        const events: string[] = [];
+        await withRoundAndBriefLease(
+          roundId,
+          async (roundLease, briefLease, tx) => {
+            events.push("body");
+            expect(roundLease).toBeTruthy();
+            expect(briefLease).toBeTruthy();
+            expect(
+              (await getPrivateBlockBlobClient(bp).getProperties()).leaseState,
+            ).toBe("leased");
+            await tx.write(bp, (leaseId) =>
+              writePrivateBlob(bp, { version: "updated" }, leaseId),
+            );
+          },
+          {
+            ensureBrief: async () => {
+              events.push("ensure");
+            },
+            compensableBrief: true,
+            reconcile: {
+              event: "contract.roundBriefReconcile",
+              properties: { roundId },
+            },
+          },
+        );
+        expect(events).toEqual(["ensure", "body"]);
+        expect(await readBlob(getPrivateBlobClient(bp))).toEqual({
+          version: "updated",
+        });
+
+        const rollback = await withRoundAndBriefLease(
+          roundId,
+          async (_roundLease, _briefLease, tx) => {
+            await tx.write(bp, (leaseId) =>
+              writePrivateBlob(bp, { version: "broken" }, leaseId),
+            );
+            throw new Error("brief failure");
+          },
+          {
+            compensableBrief: true,
+            reconcile: {
+              event: "contract.roundBriefReconcile",
+              properties: { roundId },
+            },
+          },
+        ).catch((err: unknown) => err);
+        expect((rollback as Error).message).toBe("brief failure");
+        expect(await readBlob(getPrivateBlobClient(bp))).toEqual({
+          version: "updated",
+        });
+        expect(
+          (await getPrivateBlockBlobClient(bp).getProperties()).leaseState,
+        ).toBe("available");
+        await getPrivateBlobClient(bp).deleteIfExists();
+        await getPrivateBlobClient(rp).deleteIfExists();
       });
 
       it("translates lease conflicts to HTTP 503 when requested", async () => {

@@ -98,6 +98,27 @@ describe("blob adapter boundary guard", () => {
     expect(offenders).toEqual([]);
   });
 
+  test("roundPaths.js importers are exactly the documented leaf set", () => {
+    const importers: string[] = [];
+    for (const file of productionFiles) {
+      const relative = rel(file);
+      const source = readFileSync(file, "utf8");
+      if (/from\s+"[^"]*roundPaths\.js"/.test(source)) importers.push(relative);
+    }
+    expect(importers.sort()).toEqual(
+      [
+        "functions/brief.ts",
+        "functions/puretrack.ts",
+        "functions/roundsMutate.ts",
+        "lib/briefPdf.ts",
+        "lib/puretrackStatus.ts",
+        "lib/recordTransaction.ts",
+        "lib/roundBrief.ts",
+        "lib/roundRecord.ts",
+      ].sort(),
+    );
+  });
+
   test("raw private-container seams are exactly the eight documented files", () => {
     const seams: string[] = [];
     for (const file of productionFiles) {

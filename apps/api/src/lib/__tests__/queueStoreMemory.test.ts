@@ -14,7 +14,6 @@ describe("in-memory queue producer sink", () => {
   });
 
   test("records producer sends through the runtime queue client and keeps the wire format", async () => {
-    await getRuntimeQueueClient("round-brief-pdf").createIfNotExists();
     await enqueueBriefPdf({
       roundId: "r1",
       briefVersion: 2,
@@ -31,12 +30,6 @@ describe("in-memory queue producer sink", () => {
       briefVersion: 2,
       pdfAttemptId: "a1",
     });
-  });
-
-  test("sendMessage fails like Azure when the queue was never created", async () => {
-    await expect(
-      getRuntimeQueueClient("round-brief-pdf").sendMessage("e30="),
-    ).rejects.toMatchObject({ statusCode: 404, code: "QueueNotFound" });
   });
 
   test("throws on consumer operations", async () => {

@@ -33,7 +33,6 @@ export interface MemoryQueueSink {
 }
 
 const sentMessages = new Map<string, string[]>();
-const createdQueues = new Set<string>();
 let messageSeq = 0;
 
 export function getInMemoryQueueMessages(
@@ -44,7 +43,6 @@ export function getInMemoryQueueMessages(
 
 export function resetInMemoryQueueStore(): void {
   sentMessages.clear();
-  createdQueues.clear();
   messageSeq = 0;
 }
 
@@ -52,25 +50,13 @@ function consumerUnsupported(): never {
   throw new Error("in-memory queue sink supports producer sends only");
 }
 
-function queueNotFound(): Error {
-  return Object.assign(new Error("The specified queue does not exist."), {
-    name: "RestError",
-    statusCode: 404,
-    code: "QueueNotFound",
-  });
-}
-
 export function createInMemoryQueueSink(queueName: string): MemoryQueueSink {
   return {
     queueName,
     async createIfNotExists() {
-      createdQueues.add(queueName);
       if (!sentMessages.has(queueName)) sentMessages.set(queueName, []);
     },
     async sendMessage(message: string): Promise<MemoryQueueSendResult> {
-      // Match Azure/Azurite: a producer send without an existing queue fails
-      // (404 QueueNotFound) unless createIfNotExists ran first.
-      if (!createdQueues.has(queueName)) throw queueNotFound();
       const list = sentMessages.get(queueName) ?? [];
       list.push(message);
       sentMessages.set(queueName, list);

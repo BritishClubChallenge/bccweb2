@@ -151,9 +151,9 @@ allowlist runs SDK-mocked suites without emulator I/O. `make test-memory` runs t
 memory-selected suites offline, while `make test`/`make test-heavy` still cover every
 suite. In memory mode `storageClients.getRuntimeQueueClient` returns a **test-only
 producer-only** in-memory queue sink (`queueStoreMemory.ts`) so lifecycle tests that
-enqueue need no emulator; it records the same base64 wire format, fails 404 like Azure
-until `createIfNotExists`, and throws on consumer operations. Queue consumers, poison and
-visibility behaviour remain real-storage only.
+enqueue need no emulator; it records the same base64 wire format (`createIfNotExists` is
+a no-op) and throws on consumer operations. Queue consumers, poison and visibility
+behaviour remain real-storage only.
 
 ## Storage Queues
 
