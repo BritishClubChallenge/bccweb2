@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 /**
- * Tests for `withRoundAndBriefLease` (apps/api/src/lib/blob.ts) — the cross-blob
+ * Tests for `withRoundAndBriefLease` (apps/api/src/lib/recordTransaction.ts) — the cross-blob
  * lease primitive that T7/T8/T9 route through. Driven by a REAL Azurite lease
  * (Azurite up on :10000).
  *
@@ -21,7 +21,8 @@ import { randomUUID } from "node:crypto";
 import { BlobLeaseClient } from "@azure/storage-blob";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
-import { withRoundAndBriefLease, writePrivateBlob } from "../blob.js";
+import { writePrivateBlob } from "../blob.js";
+import { withRoundAndBriefLease } from "../recordTransaction.js";
 
 function classify(url: string): "round" | "brief" | "other" {
   if (url.includes("round-briefs/")) return "brief";

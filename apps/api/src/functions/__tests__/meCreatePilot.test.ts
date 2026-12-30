@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { randomUUID } from "crypto";
 import type { Pilot, User, PilotSummary, PilotEmailIndex } from "@bccweb/types";
 import { getRegisteredHandler } from "../../__tests__/helpers/setup.js";
-import { getPublicContainer } from "../../__tests__/helpers/azurite.js";
+import { getPrivateContainer, getPublicContainer } from "../../__tests__/helpers/azurite.js";
 import { makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
   makeUser,
@@ -150,6 +150,41 @@ describe("POST /api/me/pilot", () => {
       "pilot-email-index.json"
     );
     expect(emailIndex?.[user.email.toLowerCase()]).toBe(created.id);
+  });
+
+  test("retries the user link while another lease holds the user blob", async () => {
+    await writePublicJson("pilots.json", []);
+    const { user } = await makeUser({
+      roles: [],
+      pilotId: null,
+      emailVerified: true,
+    });
+    const userPath = `users/${user.id}.json`;
+    const leaseClient = getPrivateContainer().getBlobClient(userPath).getBlobLeaseClient();
+    await leaseClient.acquireLease(15);
+    const releaseTimer = setTimeout(() => {
+      void leaseClient.releaseLease().catch(() => undefined);
+    }, 40);
+
+    const res = await (async () => {
+      try {
+        return await invoke(
+          makeAuthRequest(user.id, user.email, {
+            method: "POST",
+            body: { firstName: "Frank", lastName: "Floating" },
+          })
+        );
+      } finally {
+        clearTimeout(releaseTimer);
+        await leaseClient.releaseLease().catch(() => undefined);
+      }
+    })();
+
+    expect(res.status).toBe(201);
+    const created = res.jsonBody as Pilot;
+    const updatedUser = await readPrivateJson<User>(userPath);
+    expect(updatedUser?.pilotId).toBe(created.id);
+    expect(updatedUser?.roles).toContain("Pilot");
   });
 
   test("returns 400 when firstName or lastName missing", async () => {

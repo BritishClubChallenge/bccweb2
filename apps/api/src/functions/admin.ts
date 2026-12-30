@@ -26,7 +26,6 @@ import {
   ensurePrivateJsonIndexBlob,
   getBlobClient,
   getPrivateBlobClient,
-  withLeaseRetry,
   withPrivateLease,
   withPrivateLeaseRetry,
   writeBlob,
@@ -42,6 +41,7 @@ import { assertNotLastAdmin, withAccountMutationLock } from "../lib/accountMutat
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
+import { runTransaction, translateLeaseConflict } from "../lib/recordTransaction.js";
 import { readRoundOrInternalError } from "../lib/roundRecord.js";
 import { getBlobServiceClient } from "../lib/storageClients.js";
 
@@ -90,22 +90,6 @@ function getPrivateContainer(): ContainerClient {
     throw new Error("BLOB_PRIVATE_CONTAINER_NAME environment variable is not set");
   }
   return getBlobServiceClient().getContainerClient(containerName);
-}
-
-/**
- * Convert Azure blob-lease conflict (HTTP 409 LeaseAlreadyPresent) into a
- * 503 surfaced through `withErrorHandler`. Concurrent writers retry-later.
- */
-function rethrowLeaseConflict(err: unknown): never {
-  const status = statusCodeOf(err);
-  if (status === 409) {
-    throw new HttpError(503, "LEASE_HELD", "Resource locked; retry shortly");
-  }
-  if (status === 412) {
-    // Mid-flight lease lost or precondition failure.
-    throw new HttpError(503, "LEASE_LOST", "Resource lease lost; retry shortly");
-  }
-  throw err;
 }
 
 /**
@@ -252,10 +236,10 @@ async function updateConfig(
       try {
         await runConfigRmw(patch, (m) => { merged = m; });
       } catch (retryErr: unknown) {
-        rethrowLeaseConflict(retryErr);
+        translateLeaseConflict(retryErr);
       }
     } else {
-      rethrowLeaseConflict(err);
+      translateLeaseConflict(err);
     }
   }
 
@@ -447,7 +431,7 @@ async function setUserRoles(
     if (statusCodeOf(err) === 404) {
       throw new HttpError(404, "NOT_FOUND", "User not found");
     }
-    rethrowLeaseConflict(err);
+    translateLeaseConflict(err);
   }
 
   // Unreachable on success: withPrivateLease always populates `updated`.
@@ -533,7 +517,7 @@ async function updateUserEmail(
     if (statusCodeOf(err) === 404) {
       throw new HttpError(404, "NOT_FOUND", "User not found");
     }
-    rethrowLeaseConflict(err);
+    translateLeaseConflict(err);
   }
 
   // Email the link OUTSIDE the mutation lock — the ACS/network call must not hold
@@ -715,7 +699,7 @@ async function deleteUser(
     });
   } catch (err: unknown) {
     if (err instanceof HttpError) throw err;
-    rethrowLeaseConflict(err);
+    translateLeaseConflict(err);
   }
 
   return { status: 204 };
@@ -849,7 +833,7 @@ async function adminVerifyEmail(
     if (statusCodeOf(err) === 404) {
       throw new HttpError(404, "NOT_FOUND", "Auth credential not found");
     }
-    rethrowLeaseConflict(err);
+    translateLeaseConflict(err);
   }
 
   return { status: 200, jsonBody: { ok: true } };
@@ -870,36 +854,122 @@ async function adminCreatePilotForUser(
   if (!userId) throw new HttpError(400, "MISSING_USER_ID", "Missing userId");
 
   const names = await parseAdminPilotNames(req);
+  const userPath = `users/${userId}.json`;
+  const emailIndexPath = "pilot-email-index.json";
+  const pilotsIndexPath = "pilots.json";
   let result: { status: 200 | 201; pilot: Pilot } | null = null;
 
   try {
-    result = await withAccountMutationLock(async () => {
-      const user = await readAdminPilotTargetUser(userId);
-      const pilotId = deterministicPilotId(userId);
+    result = await withAccountMutationLock(() =>
+      runTransaction(
+        [
+          { path: userPath, container: "private" },
+          {
+            path: emailIndexPath,
+            container: "private",
+            ensure: () => ensurePrivateJsonIndexBlob(emailIndexPath, "{}"),
+          },
+          {
+            path: pilotsIndexPath,
+            container: "public",
+            ensure: () => ensureJsonIndexBlob(pilotsIndexPath, "[]"),
+          },
+        ],
+        async (tx) => {
+          const user = await readJson(getPrivateBlobClient(userPath), UserSchema, userPath);
+          const pilotId = deterministicPilotId(userId);
 
-      if (user.pilotId) {
-        if (user.pilotId !== pilotId) {
-          throw new HttpError(409, "ALREADY_LINKED", "User is already linked to a different pilot");
-        }
-        const pilot = await ensureAdminPilotExists({ pilotId, user, names, updatedBy: caller.userId });
-        await upsertAdminPilotInIndex(pilot);
-        await claimPilotEmailForAdminUser(user.email, pilotId);
-        return { status: 200, pilot };
-      }
+          const claimPilotEmail = async (): Promise<void> => {
+            await tx.write(emailIndexPath, async (leaseId) => {
+              let index: PilotEmailIndex = {};
+              try {
+                index = await readJson(
+                  getPrivateBlobClient(emailIndexPath),
+                  StringRecordSchema,
+                  emailIndexPath,
+                );
+              } catch (err: unknown) {
+                if (statusCodeOf(err) !== 404) throw err;
+              }
 
-      await claimPilotEmailForAdminUser(user.email, pilotId);
-      const pilot = buildAdminPilot({ pilotId, user, names, updatedBy: caller.userId });
-      await writePrivateJson(`pilots/${pilotId}.json`, PilotSchema, pilot);
-      await upsertAdminPilotInIndex(pilot);
-      await linkAdminUserToPilotLast(userId, pilotId);
-      return { status: 201, pilot };
-    });
+              const emailKey = user.email.toLowerCase();
+              const existingPilotId = index[emailKey];
+              if (existingPilotId && existingPilotId !== pilotId) {
+                throw new HttpError(409, "PILOT_EMAIL_TAKEN", "Email already belongs to another pilot");
+              }
+              index[emailKey] = pilotId;
+              await writePrivateJson(emailIndexPath, StringRecordSchema, index, leaseId);
+            });
+          };
+
+          const upsertPilotInIndex = async (pilot: Pilot): Promise<void> => {
+            await tx.write(pilotsIndexPath, async (leaseId) => {
+              let index: PilotSummary[] = [];
+              try {
+                index = await readJson(
+                  getBlobClient(pilotsIndexPath),
+                  PilotsIndexSchema,
+                  pilotsIndexPath,
+                );
+              } catch (err: unknown) {
+                if (statusCodeOf(err) !== 404) throw err;
+              }
+
+              const entry: PilotSummary = {
+                id: pilot.id,
+                legacyId: pilot.legacyId,
+                name: pilot.person.fullName,
+                clubId: undefined,
+                rating: pilot.pilotRating,
+              };
+              const idx = index.findIndex((p) => p.id === pilot.id);
+              if (idx >= 0) {
+                index[idx] = entry;
+              } else {
+                index.push(entry);
+              }
+              index.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+
+              await writeBlob(pilotsIndexPath, index, leaseId);
+            });
+          };
+
+          if (user.pilotId) {
+            if (user.pilotId !== pilotId) {
+              throw new HttpError(409, "ALREADY_LINKED", "User is already linked to a different pilot");
+            }
+            const pilot = await ensureAdminPilotExists({ pilotId, user, names, updatedBy: caller.userId });
+            await upsertPilotInIndex(pilot);
+            await claimPilotEmail();
+            return { status: 200 as const, pilot };
+          }
+
+          await claimPilotEmail();
+          const pilot = buildAdminPilot({ pilotId, user, names, updatedBy: caller.userId });
+          // The pilot blob itself is written unleased in the body: it does not
+          // exist yet, and the pinned 409 PILOT_EMAIL_TAKEN rejection must fire
+          // before creation (A1 records only the pre-leased empty index seeds).
+          await writePrivateJson(`pilots/${pilotId}.json`, PilotSchema, pilot);
+          await upsertPilotInIndex(pilot);
+          await tx.write(userPath, async (leaseId) => {
+            const updated: User = {
+              ...user,
+              pilotId,
+              roles: user.roles.includes("Pilot") ? user.roles : [...user.roles, "Pilot"],
+            };
+            await writePrivateJson(userPath, UserSchema, updated, leaseId);
+          });
+          return { status: 201 as const, pilot };
+        },
+        { leaseConflict: "http" },
+      ),
+    );
   } catch (err: unknown) {
     if (err instanceof HttpError) throw err;
     if (statusCodeOf(err) === 404) {
       throw new HttpError(404, "NOT_FOUND", "User not found");
     }
-    rethrowLeaseConflict(err);
+    translateLeaseConflict(err);
   }
 
   if (!result) throw new HttpError(500, "INTERNAL");
@@ -939,45 +1009,9 @@ async function parseAdminPilotNames(req: HttpRequest): Promise<AdminPilotNames> 
   return { firstName, lastName };
 }
 
-async function readAdminPilotTargetUser(userId: string): Promise<User> {
-  const userPath = `users/${userId}.json`;
-  try {
-    return await readJson(getPrivateBlobClient(userPath), UserSchema, userPath);
-  } catch (err: unknown) {
-    if (statusCodeOf(err) === 404) {
-      throw new HttpError(404, "NOT_FOUND", "User not found");
-    }
-    throw err;
-  }
-}
-
 function deterministicPilotId(userId: string): string {
   const hex = createHash("sha256").update(`admin-pilot:${userId}`).digest("hex").slice(0, 32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
-async function claimPilotEmailForAdminUser(email: string, pilotId: string): Promise<void> {
-  const emailKey = email.toLowerCase();
-  await ensurePrivateJsonIndexBlob("pilot-email-index.json", "{}");
-  await withPrivateLeaseRetry("pilot-email-index.json", async (leaseId) => {
-    let index: PilotEmailIndex = {};
-    try {
-      index = await readJson(
-        getPrivateBlobClient("pilot-email-index.json"),
-        StringRecordSchema,
-        "pilot-email-index.json",
-      );
-    } catch (err: unknown) {
-      if (statusCodeOf(err) !== 404) throw err;
-    }
-
-    const existingPilotId = index[emailKey];
-    if (existingPilotId && existingPilotId !== pilotId) {
-      throw new HttpError(409, "PILOT_EMAIL_TAKEN", "Email already belongs to another pilot");
-    }
-    index[emailKey] = pilotId;
-    await writePrivateJson("pilot-email-index.json", StringRecordSchema, index, leaseId);
-  });
 }
 
 async function ensureAdminPilotExists(input: BuildAdminPilotInput): Promise<Pilot> {
@@ -1014,55 +1048,6 @@ function buildAdminPilot(input: BuildAdminPilotInput): Pilot {
     updatedBy: input.updatedBy,
     profileUpdatedAt: now,
   };
-}
-
-async function upsertAdminPilotInIndex(pilot: Pilot): Promise<void> {
-  await ensureJsonIndexBlob("pilots.json", "[]");
-  await withLeaseRetry("pilots.json", async (leaseId) => {
-    let index: PilotSummary[] = [];
-    try {
-      index = await readJson(
-        getBlobClient("pilots.json"),
-        PilotsIndexSchema,
-        "pilots.json",
-      );
-    } catch (err: unknown) {
-      if (statusCodeOf(err) !== 404) throw err;
-    }
-
-    const entry: PilotSummary = {
-      id: pilot.id,
-      legacyId: pilot.legacyId,
-      name: pilot.person.fullName,
-      clubId: undefined,
-      rating: pilot.pilotRating,
-    };
-    const idx = index.findIndex((p) => p.id === pilot.id);
-    if (idx >= 0) {
-      index[idx] = entry;
-    } else {
-      index.push(entry);
-    }
-    index.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-
-    await writeBlob("pilots.json", index, leaseId);
-  });
-}
-
-async function linkAdminUserToPilotLast(userId: string, pilotId: string): Promise<void> {
-  const userPath = `users/${userId}.json`;
-  await withPrivateLeaseRetry(userPath, async (leaseId) => {
-    const user = await readJson(getPrivateBlobClient(userPath), UserSchema, userPath);
-    if (user.pilotId && user.pilotId !== pilotId) {
-      throw new HttpError(409, "ALREADY_LINKED", "User is already linked to a different pilot");
-    }
-    const updated: User = {
-      ...user,
-      pilotId,
-      roles: user.roles.includes("Pilot") ? user.roles : [...user.roles, "Pilot"],
-    };
-    await writePrivateJson(userPath, UserSchema, updated, leaseId);
-  });
 }
 
 // ─── Registration ─────────────────────────────────────────────────────────────

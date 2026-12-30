@@ -20,11 +20,11 @@ import { BriefEditableSchema, BRIEF_EDITABLE_KEYS } from "@bccweb/schemas";
 import {
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
-  withRoundAndBriefLease,
 } from "../lib/blob.js";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { canViewRoundDetail, assertCanManageRound } from "../lib/roundAuth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
+import { withRoundAndBriefLease } from "../lib/recordTransaction.js";
 import { readRound, readRoundOrInternalError } from "../lib/roundRecord.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
 import { enqueueBriefPdf } from "../lib/queue.js";

@@ -57,21 +57,77 @@ don't re-read the source.
 - `writePrivateBlob(path,data,leaseId?,{ifNoneMatch?})` — `ifNoneMatch:"*"` = create-only.
 - `ensureJsonIndexBlob` / `ensurePrivateJsonIndexBlob(path,seed)` — create-only seed (409/412 = no-op).
 - `withLease` / `withPrivateLease(path, fn)` — 30s lease, passes `leaseId`, best-effort release.
-- `...LeaseRetry(...)` retries 409/412 conflicts; `...LeaseRenewing(...)` for long work →
-  throws `LeaseRenewalFailedError` if renew fails.
-- `withRoundAndBriefLease(roundId, fn)` — the cross-blob primitive: acquires the ROUND lease
-  (`rounds/{id}.json`) THEN the BRIEF lease (`round-briefs/{id}.json`) in that FIXED order
-  (deadlock-free), runs `fn(roundLeaseId, briefLeaseId)`, releases brief-then-round. Both are
-  30s leases that retry on 409/412 contention so concurrent cross-blob edits serialize. The
-  brief blob must already exist — create-or-skip it (`writePrivateBlob(..., {ifNoneMatch:"*"})`)
-  first. Route every brief edit / brief-complete / signature cross-blob RMW through this.
-  The round-write executor (`roundTransitions.ts`) reaches these primitives only through
-  `roundRecord.ts`, never directly; the brief-only joint-lease writers in `functions/brief.ts`
-  and `lib/puretrackStatus.ts` still call them directly, and `withRoundAndBriefLease` builds
-  its paths from the `roundPaths.ts` leaf (`roundPath`/`briefPath`).
+- `withLeaseConflictRetry(fn)` is the one 409/412 retry rule (40 attempts, full-jitter
+  capped exponential backoff, original error identity on exhaustion).
+  `...LeaseRetry(...)` wraps `withLease`/`withPrivateLease` in it; a multi-record
+  transaction wraps its WHOLE attempt in it once instead of nesting per record.
+  `...LeaseRenewing(...)` for long work → throws `LeaseRenewalFailedError` if renew fails.
 - `resetBlobSingletons()` / `resetQueueSingletons()` — **test-only**; clear their local
   caches and the shared `storageClients.ts` caches so environment is re-read.
 - Gotcha: release failure is telemetry-only; the fn's result/error wins.
+- `withRoundAndBriefLease` moved to `recordTransaction.ts` (#288); `blob.ts` no longer
+  imports `roundPaths.js` and owns only the client, read/write, ensure-index and lease
+  primitives.
+
+## recordTransaction.ts — the multi-record transaction primitive (issue #288)
+
+- `runTransaction(records, body, opts?)` is the single owner of the cross-record rules
+  previously copy-pasted across the round lock/unlock and the admin create-pilot endpoint.
+  A record is `{ path, container: "private"|"public", lease?: "retry"|"plain", ensure?,
+  compensable? }`. The module imports only `blob.ts`, `http.ts`, `telemetry.ts` and the
+  `roundPaths.ts` leaf — no `blobJson`, no schema, no round record or handler knowledge, and
+  no module-level mutable state.
+- **Order**: a copy of the record set is sorted by `(familyRank, containerRank, path)`: the
+  round family (anchored `/^rounds\//`, rank 10) before the brief family
+  (`/^round-briefs\//`, rank 20) before everything else (rank 100), then private before
+  public, then path. The pinned round→brief order is preserved and any mixed set is
+  deadlock-free; the rank regexes carry no quoted path-prefix literal, so
+  `roundStoreMigrationGuard` rows (a) and (c) stay `[]`.
+- **Validation before side effects**: duplicate paths, unsafe paths (`assertSafeBlobPath`
+  from `blob.ts` → `400 INVALID_BLOB_PATH`) and a `compensable` record without
+  `opts.reconcile` all throw before any `ensure` or lease.
+- **Ensure**: every declared `ensure` runs once, in sorted record order, BEFORE any lease
+  and before the retry loop (create-before-lease inside the primitive; schema-aware seeds
+  stay at the call site). `withRoundAndBriefLease` takes `ensureBrief` for the brief record,
+  `mutatePureTrackEchoes` passes `ensureBriefPlaceholder`, and the admin create-pilot
+  endpoint seeds its two index records through it.
+- **Leases and retry budget**: leases are acquired in sorted order through the plain
+  `withPrivateLease`/`withLease` primitives (full path, no options), held for `body`, and
+  released in reverse order by their own `finally`s. When every record is retry-leased (the
+  default) the WHOLE acquisition+body attempt runs inside one `withLeaseConflictRetry`
+  call, so retries never multiply per record and a retry starts with fresh compensation
+  state; a `lease: "plain"` on ANY record means a single acquisition attempt with no retry
+  wrapper. `tx.leaseId(path)` and `tx.write(path, fn)` reject a path outside the transaction
+  with an `Error`; `tx.write` runs `fn(leaseId)` under the held lease and returns its value.
+- **Compensation**: `tx.write` snapshots a `compensable` record's raw bytes lazily before its
+  first write attempt (the record's container block client), sharing one in-flight snapshot
+  promise per path (a rejected download is evicted so a later attempt can retry) and
+  registering each path as written at most once after its first successful write. A
+  throwing first write marks nothing written. Every `tx.write` started in the attempt
+  (including floating, unawaited ones) is tracked and settled before compensation or a
+  successful return; a rejected floating write becomes the transaction error when the body
+  otherwise succeeded. On a later failure every written compensable record is restored in
+  reverse write order under its still-held lease (`upload(bytes, bytes.length,
+  { blobHTTPHeaders: { blobContentType: "application/json" }, conditions: { leaseId } })`).
+  A failed restore emits the caller-named event (`reconcile.event`) with
+  `{ ...reconcile.properties, roundWriteError, rollbackError }` (error names) and the
+  original body error always propagates. This module is the only API site that calls
+  `downloadToBuffer` for rollback and the only one that `trackEvent`s
+  `puretrack.crossBlobReconcileRequired`.
+- **Translation**: `translateLeaseConflict(err)` (409 → `HttpError(503, "LEASE_HELD",
+  "Resource locked; retry shortly")`, 412 → `HttpError(503, "LEASE_LOST", "Resource lease
+  lost; retry shortly")`, else rethrow; an `HttpError(409)` carries no `statusCode` so it
+  passes through) is the only lease-contention translator. `runTransaction` applies it only
+  when the caller opts in with `leaseConflict: "http"` (the admin endpoint); the round pair
+  does not opt in and keeps raw error propagation.
+- **`withRoundAndBriefLease(roundId, fn, opts?)`** moved here from `blob.ts` and is a thin
+  wrapper over `runTransaction` for two private retry-leased records built from
+  `roundPath`/`briefPath`. Its two-argument contract is unchanged; `fn` also receives `tx`,
+  and `opts` accepts `{ ensureBrief?, compensableBrief?, reconcile? }`. Only
+  `mutateRoundWithBriefOrRestore` and `mutatePureTrackEchoes` pass
+  `compensableBrief`/`reconcile`; `mutateRoundWithBrief` passes neither. Route every brief
+  edit / brief-complete / signature cross-blob RMW through it.
+- Contract test: `src/lib/__tests__/recordTransaction.test.ts`.
 
 ## blobJson.ts — schema-validated JSON (the real read/write helpers live HERE, not blob.ts)
 
@@ -224,16 +280,19 @@ don't re-read the source.
 ## roundRecord.ts — the round record store
 
 - Purpose: the single owner of round storage access in the API — which blob lease primitive
-  each operation takes, the lock brief rollback and its telemetry, and per-operation
+  each operation takes, the brief-compensation declaration and its reconcile properties (the
+  rollback/telemetry itself is executed by `recordTransaction.ts`), and per-operation
   missing-round semantics. #283 migrated every remaining round **path literal** and every
   read/lease **call site outside `lib/puretrackStatus.ts`** onto it (HTTP handlers, queue
   workers, brief endpoints, the reflect helper). #284 routed the last two residuals: the
-  round CREATE write in `functions/roundsMutate.ts` now writes `roundPath(id)` (#288 still
-  owns create-before-lease), and `functions/puretrack.ts` lists with `roundsPrefix()`
-  (its per-round reads and the scan itself still use the raw container client — a tracked
-  follow-up). `lib/puretrackStatus.ts` remains the justified residual, whose
-  `setPureTrackStatus`/`commitPureTrackReady`/`mutatePureTrackEchoes` still lease and
-  read/write the round themselves through the leaf's paths.
+  round CREATE write in `functions/roundsMutate.ts` now writes `roundPath(id)` (that write
+  is still a tracked follow-up for `recordTransaction.ts`), and `functions/puretrack.ts`
+  lists with `roundsPrefix()` (its per-round reads and the scan itself still use the raw
+  container client — a tracked follow-up). `lib/puretrackStatus.ts` remains the justified
+  residual: `setPureTrackStatus`/`commitPureTrackReady` still lease and read/write the
+  round themselves through the leaf's paths, while `mutatePureTrackEchoes` runs through
+  `withRoundAndBriefLease` (with `ensureBrief`/`compensableBrief`/`reconcile`) and writes
+  via `tx.write`.
 - `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json`, `briefPath(id)`
   → `round-briefs/{id}.json`, `briefPdfPath(id)` → `round-briefs/{id}.pdf`,
   `briefImagePath(id, file)` → `round-briefs/{id}/{file}`, `briefImagePrefix(id)` →
@@ -241,7 +300,7 @@ don't re-read the source.
   id (and file) as one segment via `assertSafeBlobSegment` from `blobPath.ts` before
   returning the path (an unsafe id throws `HttpError` `400 INVALID_BLOB_PATH` at build
   time). It imports only `blobPath.ts` (which imports only `http.ts`). The record,
-  `blob.ts` (its `withRoundAndBriefLease`), `functions/brief.ts`, `functions/roundsMutate.ts`,
+  `recordTransaction.ts` (its `withRoundAndBriefLease`), `functions/brief.ts`, `functions/roundsMutate.ts`,
   `functions/puretrack.ts`, `puretrackStatus.ts`, `roundBrief.ts` and `briefPdf.ts` import
   it, so those modules share the builders without a cycle. **Never import
   `roundRecord.js` from `blob.ts` or `puretrackStatus.ts`** — the record imports both.
@@ -269,7 +328,7 @@ don't re-read the source.
   | `mutateRoundRenewingRaw` | renewing private lease, RAW blob read | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundRetry` | retrying private lease (`withPrivateLeaseRetry`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
   | `mutateRoundWithBrief` | round+brief lease (`withRoundAndBriefLease`) | 404 `NOT_FOUND` `HttpError` | propagated unchanged |
-  | `mutateRoundWithBriefOrRestore` | round+brief lease + brief restore | propagated unchanged (lock maps it) | propagated unchanged |
+  | `mutateRoundWithBriefOrRestore` | round+brief lease + brief compensation (`compensableBrief`) | propagated unchanged (lock maps it) | propagated unchanged |
   | `mutateRoundWithPureTrackEchoes` | via `mutatePureTrackEchoes` | propagated unchanged | propagated unchanged |
 
   The 404 mapping is duck-typed on the thrown object's own `.statusCode` (a storage 404
@@ -303,11 +362,15 @@ don't re-read the source.
   `readBriefForLease(id)` (the throwing read), so a missing brief stays a storage 404 that
   `mutateRoundWithBrief` translates to `404 NOT_FOUND` while `mutateRoundWithBriefOrRestore`
   propagates it to lock's persist-failure answer.
-- `mutateRoundWithBriefOrRestore` captures the brief's raw bytes before the step. If the
-  round write fails after the brief write, it restores those bytes byte-exact under the
-  brief lease; a failed restore emits `puretrack.crossBlobReconcileRequired` with `roundId`,
-  `operation` (the caller's row key), `roundWriteError` and `rollbackError`, then the
-  original round-write error is rethrown.
+- The cross-blob writes go through `tx.write` (brief then round). `mutateRoundWithBrief`
+  passes no compensation options. `mutateRoundWithBriefOrRestore` passes
+  `compensableBrief: true` and `reconcile: { event: "puretrack.crossBlobReconcileRequired",
+  properties: { roundId: id, operation } }`, so `recordTransaction.ts` snapshots the brief's
+  raw bytes before the first write, restores them byte-exact under the brief lease when the
+  round write fails, emits the reconcile event with `roundId`, `operation` (the caller's row
+  key), `roundWriteError` and `rollbackError` when that restore fails, and rethrows the
+  original round-write error. `roundRecord.ts` itself downloads/restores no brief bytes and
+  calls no `trackEvent`.
 - Each operation reads the round exactly once and never adds an existence pre-check: a
   missing blob surfaces from the lease acquisition or that one read.
 - Argument shapes existing spies rely on: `withRoundAndBriefLease` gets the bare round id;
@@ -337,7 +400,8 @@ don't re-read the source.
   loaders `["lib/roundTransitions.ts"]`, literal listings `[]` (`prefix: roundsPrefix()`
   is allowed and row (d) accounts for it), leaf importers
   `["functions/brief.ts", "functions/puretrack.ts", "functions/roundsMutate.ts",
-  "lib/blob.ts", "lib/briefPdf.ts", "lib/puretrackStatus.ts", "lib/roundBrief.ts"]`,
+  "lib/briefPdf.ts", "lib/puretrackStatus.ts", "lib/recordTransaction.ts",
+  "lib/roundBrief.ts"]`,
   prefix consumers `["functions/puretrack.ts"]`, and row (f) pins the brief-blob read
   construction (`readJson(... BriefSchema ...)`) to `["lib/roundBrief.ts"]`. It must
   never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
@@ -435,9 +499,10 @@ don't re-read the source.
     assertCanManageRound → scope → limiter → assertFrom → gate →
     `mutateRoundWithBriefOrRestore(id, name, { beforeBrief: assertFrom again; mutate:
     mutate → status = to })` (in `roundRecord.ts`: read round → `beforeBrief` → read brief →
-    capture its raw bytes → `mutate` → write BRIEF then round; if the round write fails,
-    restore the raw brief bytes under the brief lease, a failed restore emitting the
-    reconcile event with `operation` = the row key, and rethrow) → non-`HttpError` →
+    `mutate` → write BRIEF then round via `tx.write`; the `compensableBrief` + `reconcile`
+    options make `recordTransaction.ts` snapshot the brief's raw bytes before the first
+    write, restore them under the brief lease if the round write fails, emit the reconcile
+    event with `operation` = the row key on a failed restore, and rethrow) → non-`HttpError` →
     `persistFailure` (NOT `translateStorageError`; the record operation does not translate
     a missing round either) → afterCommit → republish → afterResponse → respond. No preview
     path. The record's lease primitive may re-run the step when a storage 409/412 escapes it,
@@ -462,10 +527,12 @@ don't re-read the source.
   stale-overwritten. Unlock's pre-read exists ONLY to feed
   `assertCanManageRound` before the limiter: `mutatePureTrackEchoes`
   (`lib/puretrackStatus.ts`, reached through the record's `mutateRoundWithPureTrackEchoes`)
-  owns the whole read/clone/lease/write/rollback cycle and does
-  its own read, so the one `assertFrom` runs inside its callback. The asymmetry is
-  deliberate, not an oversight; it also means a missing round 404s at the pre-read before
-  `ensureBriefPlaceholder` (`lib/roundBrief.ts`) could placeholder-create a brief for it.
+  owns the whole read/clone/lease/write cycle through `withRoundAndBriefLease` (with
+  `ensureBrief` running `ensureBriefPlaceholder` before any lease, `compensableBrief: true`
+  and the reconcile event) and does its own read, so the one `assertFrom` runs inside its
+  callback. The asymmetry is deliberate, not an oversight; it also means a missing round
+  404s at the pre-read before `ensureBriefPlaceholder` (`lib/roundBrief.ts`) could
+  placeholder-create a brief for it.
 - Previews are unleased. Reopen's and brief-complete's `preview` runs on
   `readRoundTranslated(id)`, which wraps the record's `readRound` (an unleased read whose
   missing round is the record's 404) in `translateStorageError`, never inside
@@ -476,7 +543,7 @@ don't re-read the source.
   **deliberately**; don't hoist it into the handler. `rateLimit.ts:138-164` requires the
   fine scope check to resolve BEFORE the limiter ("a forbidden caller must get 403, never
   429"), and with one read the round is only in hand under the lease. Safe because
-  `withLeaseOnClient` releases in a `finally` (`blob.ts:320-332`) and the limiter is a
+  `withLeaseOnClient` releases in a `finally` (`blob.ts:321-333`) and the limiter is a
   synchronous in-memory token bucket with no I/O. `_evidence.issue8.test.ts`'s
   `coord-scope` cases enforce the 403-before-429 order.
 - `translateStorageError(err)` maps a failure the record did not answer itself: an
@@ -534,10 +601,12 @@ don't re-read the source.
   contend for the round lease and the record's `mutateRound` takes `withPrivateLease`, which
   does NOT retry, so a lost race escapes
   as a non-404 non-`HttpError` and `translateStorageError` maps it to `500 INTERNAL`.
-  `mutateRoundWithBrief`/`mutateRoundWithBriefOrRestore` take `withRoundAndBriefLease`, which
-  nests two `withPrivateLeaseRetry` calls that retry 409/412
-  with backoff (`blob.ts:287-306,465-474`), so brief-complete and lock don't pay this cost; unlock
-  delegates its lease to `mutatePureTrackEchoes`. Making `round` acquisition retry without
+  `mutateRoundWithBrief`/`mutateRoundWithBriefOrRestore` take `withRoundAndBriefLease`
+  (`lib/recordTransaction.ts`), which wraps the whole acquisition+body attempt in one
+  `withLeaseConflictRetry` (the 409/412 retry-with-backoff rule lives in
+  `blob.ts:259-314`), so brief-complete and
+  lock don't pay this cost; unlock delegates its lease to `mutatePureTrackEchoes` (the
+  same primitive). Making `round` acquisition retry without
   re-charging the limiter is [#293](https://github.com/BritishClubChallenge/bccweb2/issues/293).
   Complete's `roundRenewing` lease (`mutateRoundRenewing`) does not retry acquisition either, exactly as the
   pre-#276 handler: a lost race is `500 INTERNAL`, but only real completes contend,

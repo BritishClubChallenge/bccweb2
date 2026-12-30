@@ -8,7 +8,6 @@ import type {
 } from "@azure/storage-blob";
 import { getTelemetryClient } from "./telemetry.js";
 import { assertSafeBlobPath } from "./blobPath.js";
-import { briefPath, roundPath } from "./roundPaths.js";
 import {
   getBlobServiceClient,
   resetStorageClientSingletons,
@@ -269,31 +268,22 @@ function leaseRetryBackoffMs(attempt: number): number {
   return Math.random() * exp;
 }
 
-export async function withLeaseRetry(
-  path: string,
-  fn: (leaseId: string) => Promise<unknown>
-): Promise<void> {
-  for (let attempt = 1; attempt <= LEASE_RETRY_MAX_ATTEMPTS; attempt += 1) {
-    try {
-      await withLease(path, fn);
-      return;
-    } catch (err) {
-      const statusCode = (err as { statusCode?: number }).statusCode;
-      if (statusCode !== 409 && statusCode !== 412) throw err;
-      if (attempt === LEASE_RETRY_MAX_ATTEMPTS) throw err;
-      await new Promise((r) => setTimeout(r, leaseRetryBackoffMs(attempt)));
-    }
-  }
-}
-
-export async function withPrivateLeaseRetry<T>(
-  path: string,
-  fn: (leaseId: string) => Promise<T>
+/**
+ * Run `fn` and retry it on a 409/412 lease conflict, up to
+ * `LEASE_RETRY_MAX_ATTEMPTS` attempts, sleeping a full-jitter capped
+ * exponential backoff between attempts. Any other error (or the final
+ * conflict once the budget is exhausted) is rethrown with its original
+ * identity. This is the single retry rule; the lease helpers and the
+ * transaction primitive both run their whole attempt inside it instead of
+ * nesting retries per lease.
+ */
+export async function withLeaseConflictRetry<T>(
+  fn: () => Promise<T>
 ): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= LEASE_RETRY_MAX_ATTEMPTS; attempt += 1) {
     try {
-      return await withPrivateLease(path, fn);
+      return await fn();
     } catch (err) {
       const statusCode = (err as { statusCode?: number }).statusCode;
       if (statusCode !== 409 && statusCode !== 412) throw err;
@@ -304,6 +294,22 @@ export async function withPrivateLeaseRetry<T>(
     }
   }
   throw lastErr;
+}
+
+export async function withLeaseRetry(
+  path: string,
+  fn: (leaseId: string) => Promise<unknown>
+): Promise<void> {
+  await withLeaseConflictRetry(async () => {
+    await withLease(path, fn);
+  });
+}
+
+export async function withPrivateLeaseRetry<T>(
+  path: string,
+  fn: (leaseId: string) => Promise<T>
+): Promise<T> {
+  return withLeaseConflictRetry(() => withPrivateLease(path, fn));
 }
 
 async function withLeaseOnClient<T>(
@@ -444,36 +450,6 @@ async function withLeaseRenewingOnClient<T>(
       throw new LeaseRenewalFailedError(path, renewalError);
     }
   }
-}
-
-// ─── withRoundAndBriefLease ─────────────────────────────────────────────────
-
-/**
- * Acquire BOTH the round lease and its brief lease for an atomic cross-blob
- * read-modify-write, in a FIXED order to prevent deadlock: the ROUND lease
- * (`rounds/{id}.json`) is taken FIRST, THEN the BRIEF lease
- * (`round-briefs/{id}.json`); on completion they release in reverse order
- * (brief, then round) via the nested `finally`s. Both are private 30s leases
- * that RETRY on 409/412 contention, so two concurrent cross-blob edits serialize
- * and both succeed rather than one failing. `fn` receives
- * `(roundLeaseId, briefLeaseId)`.
- *
- * The brief blob MUST already exist — you cannot lease a missing blob, so the
- * caller create-or-skips it (`writePrivateBlob(..., { ifNoneMatch: "*" })`)
- * BEFORE calling this. This is the single cross-blob lease primitive the brief
- * edit / brief-complete / signature flows route through, so the round→brief
- * ordering is defined in exactly one place. The round and brief paths come from
- * the `roundPaths.ts` leaf, which validates the id at build time.
- */
-export async function withRoundAndBriefLease<T>(
-  roundId: string,
-  fn: (roundLeaseId: string, briefLeaseId: string) => Promise<T>
-): Promise<T> {
-  return withPrivateLeaseRetry(roundPath(roundId), (roundLeaseId) =>
-    withPrivateLeaseRetry(briefPath(roundId), (briefLeaseId) =>
-      fn(roundLeaseId, briefLeaseId)
-    )
-  );
 }
 
 function trackLeaseTrace(
