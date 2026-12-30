@@ -156,9 +156,9 @@ async function withRecordLease<T>(
   record: TransactionRecord,
   fn: (leaseId: string) => Promise<T>,
 ): Promise<T> {
-  let captured: { value: T } | undefined;
+  let captured: T | undefined;
   const leaseBody = async (leaseId: string): Promise<void> => {
-    captured = { value: await fn(leaseId) };
+    captured = await fn(leaseId);
   };
   const lease = record.lease ?? "retry";
   if (record.container === "private") {
@@ -172,10 +172,9 @@ async function withRecordLease<T>(
   } else {
     await withLeaseRetry(record.path, leaseBody);
   }
-  if (captured === undefined) {
-    throw new Error(`Transaction lease for "${record.path}" produced no result`);
-  }
-  return captured.value;
+  // Invariant: the lease primitives only return normally after `leaseBody` has
+  // awaited `fn`, so the captured result is always set here.
+  return captured as T;
 }
 
 async function runWithLeases<T>(
@@ -210,67 +209,72 @@ export async function runTransaction<T>(
   const ordered = [...records].sort(compareRecords);
   const recordsByPath = new Map(ordered.map((record) => [record.path, record] as const));
   const heldLeaseIds = new Map<string, string>();
-  const snapshots = new Map<string, Buffer>();
-  const written: string[] = [];
 
-  const tx: TransactionContext = {
-    leaseId(path: string): string {
-      const leaseId = heldLeaseIds.get(path);
-      if (leaseId === undefined) {
-        throw new Error(`Transaction does not hold a lease for "${path}"`);
-      }
-      return leaseId;
-    },
-    async write<W>(path: string, write: (leaseId: string) => Promise<W>): Promise<W> {
-      const leaseId = tx.leaseId(path);
-      const record = recordsByPath.get(path);
-      if (record === undefined) {
-        throw new Error(`Transaction does not hold a lease for "${path}"`);
-      }
-      if (record.compensable !== true) {
-        return write(leaseId);
-      }
-      const existingSnapshot = snapshots.get(path);
-      const originalBytes = existingSnapshot ?? (await blockBlobClientFor(record).downloadToBuffer());
-      const value = await write(leaseId);
-      if (existingSnapshot === undefined) {
-        snapshots.set(path, originalBytes);
-        written.push(path);
-      }
-      return value;
-    },
-  };
+  // Compensation state is scoped to a single lease attempt: a retry inside a
+  // retrying lease re-runs `execute`, which must start with clean snapshots and
+  // an empty written list rather than carrying over the prior attempt's state.
+  const execute = async (): Promise<T> => {
+    const snapshots = new Map<string, Buffer>();
+    const written: string[] = [];
 
-  const restoreWrittenRecords = async (bodyError: unknown): Promise<never> => {
-    for (let index = written.length - 1; index >= 0; index -= 1) {
-      const path = written[index];
-      if (path === undefined) continue;
-      const record = recordsByPath.get(path);
-      const originalBytes = snapshots.get(path);
-      const leaseId = heldLeaseIds.get(path);
-      if (record === undefined || originalBytes === undefined || leaseId === undefined) continue;
-      try {
-        await blockBlobClientFor(record).upload(originalBytes, originalBytes.length, {
-          blobHTTPHeaders: { blobContentType: "application/json" },
-          conditions: { leaseId },
-        });
-      } catch (rollbackError: unknown) {
-        if (reconcile !== undefined) {
-          getTelemetryClient()?.trackEvent({
-            name: reconcile.event,
-            properties: {
-              ...reconcile.properties,
-              roundWriteError: errorName(bodyError),
-              rollbackError: errorName(rollbackError),
-            },
+    const tx: TransactionContext = {
+      leaseId(path: string): string {
+        const leaseId = heldLeaseIds.get(path);
+        if (leaseId === undefined) {
+          throw new Error(`Transaction does not hold a lease for "${path}"`);
+        }
+        return leaseId;
+      },
+      async write<W>(path: string, write: (leaseId: string) => Promise<W>): Promise<W> {
+        const record = recordsByPath.get(path);
+        if (record === undefined) {
+          throw new Error(`Transaction does not hold a lease for "${path}"`);
+        }
+        const leaseId = tx.leaseId(path);
+        if (record.compensable !== true) {
+          return write(leaseId);
+        }
+        const existingSnapshot = snapshots.get(path);
+        const originalBytes =
+          existingSnapshot ?? (await blockBlobClientFor(record).downloadToBuffer());
+        const value = await write(leaseId);
+        if (existingSnapshot === undefined) {
+          snapshots.set(path, originalBytes);
+          written.push(path);
+        }
+        return value;
+      },
+    };
+
+    const restoreWrittenRecords = async (bodyError: unknown): Promise<never> => {
+      for (let index = written.length - 1; index >= 0; index -= 1) {
+        const path = written[index];
+        if (path === undefined) continue;
+        const record = recordsByPath.get(path);
+        const originalBytes = snapshots.get(path);
+        const leaseId = heldLeaseIds.get(path);
+        if (record === undefined || originalBytes === undefined || leaseId === undefined) continue;
+        try {
+          await blockBlobClientFor(record).upload(originalBytes, originalBytes.length, {
+            blobHTTPHeaders: { blobContentType: "application/json" },
+            conditions: { leaseId },
           });
+        } catch (rollbackError: unknown) {
+          if (reconcile !== undefined) {
+            getTelemetryClient()?.trackEvent({
+              name: reconcile.event,
+              properties: {
+                ...reconcile.properties,
+                roundWriteError: errorName(bodyError),
+                rollbackError: errorName(rollbackError),
+              },
+            });
+          }
         }
       }
-    }
-    throw bodyError;
-  };
+      throw bodyError;
+    };
 
-  const execute = async (): Promise<T> => {
     try {
       return await body(tx);
     } catch (bodyError: unknown) {

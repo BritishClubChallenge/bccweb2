@@ -304,6 +304,56 @@ describe("runTransaction ensure and leases", () => {
     expect(JSON.parse(stored.toString("utf-8"))).toEqual({ value: "mutated" });
   });
 
+  test("lease plain acquires one non-retrying lease", async () => {
+    const id = randomUUID();
+    const path = `plain-lease-${id}.json`;
+    await writePrivateBlob(path, { kind: "item" });
+    const plainSpy = vi.spyOn(blob, "withPrivateLease");
+    const retrySpy = vi.spyOn(blob, "withPrivateLeaseRetry");
+    const acquireSpy = vi.spyOn(BlobLeaseClient.prototype, "acquireLease");
+
+    await expect(
+      runTransaction([{ path, container: "private", lease: "plain" }], async () => "ok"),
+    ).resolves.toBe("ok");
+
+    expect(plainSpy).toHaveBeenCalledTimes(1);
+    expect(retrySpy).not.toHaveBeenCalled();
+    expect(acquireSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("releases already-acquired leases when a later lease acquisition fails", async () => {
+    const id = randomUUID();
+    const first = `first-${id}.json`;
+    const second = `second-${id}.json`;
+    await writePrivateBlob(first, { kind: "first" });
+    await writePrivateBlob(second, { kind: "second" });
+    const ensureFirst = vi.fn(async () => undefined);
+    const ensureSecond = vi.fn(async () => undefined);
+    const held = await holdOutOfBandLease(second);
+
+    try {
+      const err = await runTransaction(
+        [
+          { path: first, container: "private", lease: "plain", ensure: ensureFirst },
+          { path: second, container: "private", lease: "plain", ensure: ensureSecond },
+        ],
+        async () => "never",
+      ).catch((e: unknown) => e);
+
+      expect((err as { statusCode?: number }).statusCode).toBe(409);
+      expect(ensureFirst).toHaveBeenCalledTimes(1);
+      expect(ensureSecond).toHaveBeenCalledTimes(1);
+      expect(ensureFirst.mock.invocationCallOrder[0]).toBeLessThan(
+        ensureSecond.mock.invocationCallOrder[0],
+      );
+      expect(
+        (await getPrivateContainer().getBlobClient(first).getProperties()).leaseState,
+      ).toBe("available");
+    } finally {
+      await held.releaseLease().catch(() => undefined);
+    }
+  });
+
   test("retry leases wait out contention and then run the body", async () => {
     const id = randomUUID();
     const path = `retry-${id}.json`;
@@ -458,7 +508,7 @@ describe("runTransaction lease-conflict translation", () => {
     await writePrivateBlob(path, { kind: "item" });
 
     const err = await runTransaction(
-      [{ path, container: "private" }],
+      [{ path, container: "private", lease: "plain" }],
       async () => {
         throw Object.assign(new Error("lease lost"), { statusCode: 412 });
       },
@@ -617,6 +667,78 @@ describe("runTransaction compensation", () => {
     ).rejects.toBe(finalError);
 
     expect(uploadSpy).not.toHaveBeenCalled();
+    expect(await getPrivateBlockBlobClient(path).downloadToBuffer()).toEqual(original);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
+  });
+
+  test("a retried attempt starts with clean compensation state", async () => {
+    const id = randomUUID();
+    const path = `comp-retry-${id}.json`;
+    await writePrivateBlob(path, { value: "original" });
+    const originalUpload = BlockBlobClient.prototype.upload;
+    let attempt = 0;
+    let uploadsDuringAttemptTwo = 0;
+    const uploadSpy = vi.spyOn(BlockBlobClient.prototype, "upload").mockImplementation(function (
+      this: BlockBlobClient,
+      data,
+      length,
+      options,
+    ) {
+      if (this.url.includes(path) && attempt === 2) {
+        uploadsDuringAttemptTwo += 1;
+        return Promise.reject(new Error("attempt two must not restore"));
+      }
+      return originalUpload.call(this, data, length, options);
+    });
+    const finalError = new Error("attempt two failed before writing");
+
+    await expect(
+      runTransaction(
+        [{ path, container: "private", compensable: true }],
+        async (tx) => {
+          attempt += 1;
+          if (attempt === 1) {
+            await tx.write(path, async (leaseId) => {
+              await writePrivateBlob(path, { value: "attempt-one" }, leaseId);
+            });
+            throw Object.assign(new Error("retryable"), { statusCode: 409 });
+          }
+          throw finalError;
+        },
+        { reconcile: { event: "test.crossBlobReconcileRequired", properties: { roundId: "round-1" } } },
+      ),
+    ).rejects.toBe(finalError);
+
+    expect(attempt).toBe(2);
+    expect(uploadsDuringAttemptTwo).toBe(0);
+    // Upload 1 is attempt one's write; upload 2 is attempt one's own restore.
+    expect(uploadSpy).toHaveBeenCalledTimes(2);
+    expect(telemetry.trackEvent).not.toHaveBeenCalled();
+  });
+
+  test("writing the same compensable record twice keeps the pre-first-write snapshot", async () => {
+    const id = randomUUID();
+    const path = `comp-twice-${id}.json`;
+    await writePrivateBlob(path, { value: "original" });
+    const original = await getPrivateBlockBlobClient(path).downloadToBuffer();
+    const bodyError = new Error("body boom after two writes");
+
+    await expect(
+      runTransaction(
+        [{ path, container: "private", compensable: true }],
+        async (tx) => {
+          await tx.write(path, async (leaseId) => {
+            await writePrivateBlob(path, { value: "first" }, leaseId);
+          });
+          await tx.write(path, async (leaseId) => {
+            await writePrivateBlob(path, { value: "second" }, leaseId);
+          });
+          throw bodyError;
+        },
+        { reconcile: { event: "test.crossBlobReconcileRequired", properties: { roundId: "round-1" } } },
+      ),
+    ).rejects.toBe(bodyError);
+
     expect(await getPrivateBlockBlobClient(path).downloadToBuffer()).toEqual(original);
     expect(telemetry.trackEvent).not.toHaveBeenCalled();
   });
