@@ -23,7 +23,7 @@
 import { randomUUID } from "node:crypto";
 import type { HttpResponseInit } from "@azure/functions";
 import { BlockBlobClient } from "@azure/storage-blob";
-import type { Round, RoundBrief, RoundStatus, Season, Signature, User } from "@bccweb/types";
+import type { Round, RoundBrief, RoundStatus, Signature, User } from "@bccweb/types";
 import { ROUND_STATUSES } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -37,8 +37,8 @@ import {
   readPrivateJson,
   readPublicJson,
   writePrivateJson,
-  writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { writeSignature } from "../../lib/signTofly/ledger.js";
 
@@ -337,105 +337,59 @@ async function seedLockable(
   } = {},
 ): Promise<Ctx> {
   const status = opts.status ?? "BriefComplete";
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-  const clubId = randomUUID();
-  const pilotId = randomUUID();
-  const teamId = randomUUID();
-  const roundId = randomUUID();
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId });
-
-  const round: Round = {
-    id: roundId,
-    date: `${year}-06-09`,
-    status,
-    isLocked: status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    pureTrackGroupId: 100,
-    pureTrackGroupName: "Stale round group",
-    pureTrackGroupSlug: "stale-round-group",
-    site: {
-      id: randomUUID(),
-      name: "Milk Hill",
-      parkingW3W: "filled.count.soap",
-      briefingW3W: "brief.count.soap",
-      takeOffW3W: "takeoff.count.soap",
-    },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year },
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
+    siteName: "Milk Hill",
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
     teams: [
       {
-        id: teamId,
         teamName: "Alpha",
-        club: { id: clubId, name: "Test Club" },
-        score: 0,
-        pureTrackGroupId: 101,
-        pureTrackGroupSlug: "stale-team-group",
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId,
-            snapshot: { wingClass: "EN B", pilotRating: "Pilot" },
-            flight: null,
-          },
-        ],
+        clubName: "Test Club",
+        slots: [{}],
       },
     ],
-  };
-
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await writePrivateJson(`pilots/${pilotId}.json`, {
-    id: pilotId,
-    person: { firstName: "Lock", lastName: "Pilot", fullName: "Lock Pilot" },
-    currentClub: { id: clubId, name: "Test Club" },
-    wingClass: "EN B",
-    pilotRating: "Pilot",
-    bhpaNumber: 12345,
   });
-  await writePublicJson(`seasons/${year}.json`, {
-    id: `season-${year}`,
-    year,
-    active: true,
-    rounds: [roundId],
-    leagueTable: [],
-  } satisfies Season);
-  await writePublicJson("rounds.json", [
-    {
-      id: roundId,
-      date: round.date,
-      siteId: round.site.id,
-      siteName: round.site.name,
-      status: round.status,
-      seasonYear: year,
-    },
-  ]);
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) throw new Error("seedLockable: built round is missing team/pilot");
+
+  const roundPath = `rounds/${built.id}.json`;
+  const stored = await readPrivateJson<Round>(roundPath);
+  if (!stored) throw new Error(`seedLockable: round ${built.id} missing`);
+  stored.pureTrackGroupId = 100;
+  stored.pureTrackGroupName = "Stale round group";
+  stored.pureTrackGroupSlug = "stale-round-group";
+  stored.teams[0].pureTrackGroupId = 101;
+  stored.teams[0].pureTrackGroupSlug = "stale-team-group";
+  // raw round fixture: legacy stale PureTrack echoes on a pre-lock round
+  await writePrivateJson(roundPath, stored);
 
   const ctx: Ctx = {
-    roundId,
-    teamId,
+    roundId: built.id,
+    teamId: team.id,
     pilotId,
-    adminUserId: admin.id,
-    adminEmail: admin.email,
-    clubId,
-    year,
+    adminUserId: built.admin.id,
+    adminEmail: built.admin.email,
+    clubId: built.club?.id ?? "",
+    year: built.seasonYear,
   };
 
   const briefChoice = opts.brief ?? "frozen";
   if (briefChoice === "frozen") {
-    await writePrivateJson(`round-briefs/${roundId}.json`, frozenBrief(ctx));
+    await writePrivateJson(`round-briefs/${built.id}.json`, frozenBrief(ctx));
   } else if (briefChoice === "tampered") {
-    await writePrivateJson(`round-briefs/${roundId}.json`, {
+    await writePrivateJson(`round-briefs/${built.id}.json`, {
       ...makeBrief(ctx),
       hash: "TAMPERED-HASH-DOES-NOT-MATCH-MATERIAL",
     });
+  } else {
+    await getPrivateContainer()
+      .getBlobClient(`round-briefs/${built.id}.json`)
+      .deleteIfExists();
   }
-  // "none" writes no brief blob.
 
   if (opts.signed !== false) {
     await seedCurrentSignature(ctx);
@@ -657,6 +611,7 @@ describe("lockRound contract characterisation (issue 275, red-first)", () => {
       at: 1,
       run: async () => {
         const r = await readPrivateJson<Round>(roundPath);
+        // raw round fixture: mid-flight racing status change to Confirmed
         await writePrivateJson(roundPath, { ...r!, status: "Confirmed" });
       },
     };

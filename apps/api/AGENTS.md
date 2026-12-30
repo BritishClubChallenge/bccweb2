@@ -101,8 +101,13 @@ Vitest ([vitest.config.ts](vitest.config.ts)):
 - `@azure/functions` is **mocked** — `app.http()` populates a registry; tests invoke via
   `getRegisteredHandler(name)` (queue triggers via `getRegisteredQueueHandler(name)`).
   `email`, `pdf`, `puretrack` are mocked too. `helpers/seed.ts` prefers handlers but uses
-  raw fixture access for bootstrap, controlled ID/team/state overrides, deliberately
-  corrupt negative fixtures, and assertion reads; its banner is the allowlist.
+  raw fixture access for bootstrap, controlled non-round fixture overrides, deliberately
+  corrupt negative fixtures, and assertion reads; its banner is the allowlist. Round
+  lifecycle states and rosters come from `helpers/roundStateBuilder.ts` driving the real
+  handlers (`buildRound`/`validateRoundSpec`), never a literal `Round` document or direct
+  round-blob write. Retained content/negative raw round writes carry a
+  `// raw round fixture: <reason>` marker; `__tests__/roundFixtureGuard.test.ts` pins the
+  exact literal and raw-write exemption allowlists and the Retained raw fixtures register.
 - `fileParallelism: true` (capped at ~50% of CPUs) + `sequence.concurrent: false` —
   test files run in parallel because each provisions its own container namespace; tests
   within a file stay sequential for stable blob state. `sequence.groupOrder: 1` keeps the

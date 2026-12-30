@@ -14,11 +14,14 @@ import {
 } from "../../__tests__/helpers/api.js";
 import {
   bootstrapAdmin,
+  makeClub,
+  makePilot,
   makeUser,
   privateBlobExists,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import * as blobModule from "../../lib/blob.js";
 
@@ -81,46 +84,42 @@ async function seedRound(overrides: {
   pilotId?: string | null;
   organisingClubId?: string;
 } = {}): Promise<SeededRound> {
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const organisingClubId = overrides.organisingClubId ?? randomUUID();
-  const pilotId = overrides.pilotId === undefined ? randomUUID() : overrides.pilotId;
+  const club = await makeClub({
+    id: overrides.organisingClubId ?? randomUUID(),
+    name: "Test Club",
+  });
   const status = overrides.status ?? "Locked";
-  const round: Round = {
-    id: roundId,
-    date: "2019-06-15", // matches d3p.igc so the happy path carries no date-mismatch flag
-    status,
-    isLocked: status === "Locked" || status === "Complete",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: organisingClubId, name: "Test Club" },
-    season: { year: 2019 },
+  const emptySlot = overrides.pilotId === null;
+  const pilot = emptySlot
+    ? null
+    : await makePilot({
+        firstName: "Igc",
+        lastName: "Pilot",
+        clubId: club.id,
+      });
+  const built = await buildRound({
+    state: status,
+    date: "2019-06-15",
+    seasonYear: 2019,
+    organisingClub: club,
+    siteName: "Milk Hill",
     teams: [
       {
-        id: teamId,
+        club,
         teamName: "A",
-        club: { id: randomUUID(), name: "Test Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId,
-            snapshot: null,
-            flight: null,
-          },
-        ],
+        slots: [pilot ? { pilot } : { empty: true }],
       },
     ],
+  });
+  const team = built.round.teams[0];
+  if (!team) throw new Error("seedRound: built round has no team");
+  return {
+    roundId: built.id,
+    teamId: team.id,
+    place: 1,
+    pilotId: pilot ? pilot.id : null,
+    organisingClubId: club.id,
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  return { roundId, teamId, place: 1, pilotId, organisingClubId };
 }
 
 function paramsFor(r: SeededRound, place = r.place) {
@@ -713,6 +712,7 @@ describe("uploadIgc — POST /rounds/{id}/teams/{teamId}/pilots/{place}/igc", ()
     if (!current) throw new Error("round fixture missing");
     current.status = "Complete";
     current.isLocked = true;
+    // raw round fixture: mid-flight IGC upload race / lock-state override
     await writePrivateJson(`rounds/${r.roundId}.json`, current);
     scoring.resolve({
       distance: 1,
@@ -750,6 +750,7 @@ describe("uploadIgc — POST /rounds/{id}/teams/{teamId}/pilots/{place}/igc", ()
     const current = await readPrivateJson<Round>(`rounds/${r.roundId}.json`);
     if (!current) throw new Error("round fixture missing");
     current.date = "2019-06-16";
+    // raw round fixture: mid-flight IGC upload race / lock-state override
     await writePrivateJson(`rounds/${r.roundId}.json`, current);
     scoring.resolve({
       distance: 1,
@@ -824,6 +825,7 @@ describe("uploadIgc — POST /rounds/{id}/teams/{teamId}/pilots/{place}/igc", ()
     const slot = current?.teams[0]?.pilots[0];
     if (!current || !slot) throw new Error("round fixture missing");
     slot.pilotId = randomUUID();
+    // raw round fixture: mid-flight IGC upload race / lock-state override
     await writePrivateJson(`rounds/${r.roundId}.json`, current);
     scoring.resolve({
       distance: 1,
@@ -1012,6 +1014,7 @@ describe("deleteIgc — DELETE /rounds/{id}/teams/{teamId}/pilots/{place}/igc", 
     if (!round) throw new Error("round fixture missing");
     round.status = "BriefComplete";
     round.isLocked = false;
+    // raw round fixture: mid-flight IGC upload race / lock-state override
     await writePrivateJson(`rounds/${r.roundId}.json`, round);
     const { user } = await bootstrapAdmin();
     const req = makeAuthRequest(user.id, user.email, { method: "DELETE", params: paramsFor(r) });

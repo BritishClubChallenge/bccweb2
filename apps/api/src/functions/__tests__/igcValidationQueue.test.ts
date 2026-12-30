@@ -44,11 +44,14 @@ vi.mock("../../lib/telemetry.js", async (importOriginal) => {
 import { invokeQueue } from "../../__tests__/helpers/api.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
+  makeClub,
+  makePilot,
+  publicBlobExists,
   readPrivateJson,
   readPublicJson,
   writePrivateJson,
-  writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import * as blobJson from "../../lib/blobJson.js";
 import {
   acquireIgcValidationGuard,
@@ -68,76 +71,73 @@ type SeededValidation = {
 
 const config = (enabled: boolean) => ({ flightSignatureValidationEnabled: enabled });
 
-function validationRound(job: IgcValidationJob, status: Round["status"]): Round {
-  return {
-    id: job.roundId,
-    date: "2026-06-29",
-    status,
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-1", name: "Milk Hill" },
-    season: { year: 2026 },
-    teams: [{
-      id: job.teamId,
-      teamName: "Alpha",
-      club: { id: "club-1", name: "North Club" },
-      score: 100,
-      pilots: [{
-        placeInTeam: job.place,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: true,
-        noScore: false,
-        pilotPoints: 100,
-        pilotId: "pilot-1",
-        snapshot: { wingClass: "EN A", pilotRating: "Pilot" },
-        flight: {
-          id: job.flightId,
-          distance: 42,
-          scoringType: "XC",
-          score: 42,
-          wingFactor: 1,
-          isManualLog: false,
-          igcPath: `flight-igcs/${job.roundId}/pilot-1/${job.flightId}.igc`,
-          validation: {
-            signature: "pending",
-            date: "valid",
-            validationAttemptId: job.validationAttemptId,
-          },
-        },
-      }],
-    }],
-  };
-}
+let seedSequence = 0;
 
 async function seedValidation(
   options: { readonly status?: Round["status"]; readonly enabled?: boolean } = {},
 ): Promise<SeededValidation> {
+  const club = await makeClub({ name: "North Club" });
+  const pilot = await makePilot({
+    firstName: "Pilot",
+    lastName: "One",
+    wingClass: "EN A",
+    clubId: club.id,
+  });
+  const date = new Date(Date.UTC(2026, 0, 1 + seedSequence++ * 3))
+    .toISOString()
+    .slice(0, 10);
+  const built = await buildRound({
+    state: options.status ?? "Locked",
+    seasonYear: 2026,
+    date,
+    organisingClub: club,
+    siteName: "Milk Hill",
+    teams: [
+      {
+        club,
+        teamName: "Alpha",
+        slots: [{ pilot, flight: { distance: 42, scoringType: "XC" } }],
+      },
+    ],
+  });
+  const team = built.round.teams[0];
+  const flightId = built.teams[0].slots[0].flightId;
+  if (!team || !flightId) throw new Error("seedValidation: built round is missing team/flight");
   const job: IgcValidationJob = {
-    roundId: randomUUID(),
-    teamId: randomUUID(),
+    roundId: built.id,
+    teamId: team.id,
     place: 1,
-    flightId: randomUUID(),
+    flightId,
     validationAttemptId: randomUUID(),
   };
-  const round = validationRound(job, options.status ?? "Locked");
   const path = `rounds/${job.roundId}.json`;
-  const igcPath = round.teams[0]?.pilots[0]?.flight?.igcPath;
-  if (igcPath === undefined) throw new Error("Validation fixture has no immutable IGC path");
+  const round = await readPrivateJson<Round>(path);
+  if (!round) throw new Error("seedValidation: round missing after build");
+  const flight = round.teams[0]?.pilots[0]?.flight;
+  if (!flight) throw new Error("seedValidation: flight missing after build");
+  const igcPath = `flight-igcs/${job.roundId}/${pilot.id}/${job.flightId}.igc`;
+  flight.score = 42;
+  flight.wingFactor = 1;
+  flight.igcPath = igcPath;
+  round.teams[0].pilots[0].pilotPoints = 100;
+  round.teams[0].score = 100;
+  flight.validation = {
+    signature: "pending",
+    date: "valid",
+    validationAttemptId: job.validationAttemptId,
+  };
+  // raw round fixture: IGC validation content and scoring echoes
   await writePrivateJson(path, round);
   await writePrivateJson("config.json", config(options.enabled ?? true));
   await getPrivateContainer().getBlockBlobClient(igcPath).uploadData(Buffer.from("immutable-igc"));
   if (round.status === "Complete") {
-    await writePublicJson(`seasons/${round.season.year}.json`, {
-      id: `season-${round.season.year}`,
-      year: round.season.year,
-      active: true,
-      rounds: [round.id],
-      leagueTable: [],
-    });
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !(await publicBlobExists(`results/${built.seasonYear}.json`))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    recomputeMock.recompute.mockClear();
   }
+  telemetryMock.trackEvent.mockClear();
   return { job, path, igcPath };
 }
 
@@ -217,6 +217,7 @@ describe("igcValidationWorker queue transaction", () => {
       if (staleKind === "superseded attempt" && slot.flight?.validation !== undefined) {
         slot.flight.validation.validationAttemptId = randomUUID();
       }
+      // raw round fixture: IGC validation content override
       await writePrivateJson(seed.path, before);
       await writeValidationResult(seed.job.validationAttemptId, {
         signature: "invalid",
@@ -239,6 +240,7 @@ describe("igcValidationWorker queue transaction", () => {
     const flight = before.teams[0]?.pilots[0]?.flight;
     if (flight === null || flight === undefined) throw new Error("Validation fixture has no flight");
     flight.isManualLog = true;
+    // raw round fixture: IGC validation content override
     await writePrivateJson(seed.path, before);
     await writeValidationResult(seed.job.validationAttemptId, {
       signature: "invalid",
@@ -284,6 +286,7 @@ describe("igcValidationWorker queue transaction", () => {
         }
         flight.isManualLog = true;
         converted = concurrent;
+        // raw round fixture: IGC validation content override
         await writePrivateJson(seed.path, concurrent);
         return response;
       });
@@ -318,6 +321,7 @@ describe("igcValidationWorker queue transaction", () => {
         validation.signature = "invalid";
         validation.faiStatus = "FAILED";
         committed = concurrent;
+        // raw round fixture: IGC validation content override
         await writePrivateJson(seed.path, concurrent);
         return response;
       });
@@ -361,6 +365,7 @@ describe("igcValidationWorker queue transaction", () => {
     if (validation === undefined) throw new Error("Validation fixture has no validation state");
     validation.signature = "invalid";
     validation.faiStatus = "FAILED";
+    // raw round fixture: IGC validation content override
     await writePrivateJson(seed.path, round);
 
     await invokeQueue("igcValidationWorker", seed.job);
@@ -370,7 +375,8 @@ describe("igcValidationWorker queue transaction", () => {
     expect(faiMock.validate).not.toHaveBeenCalled();
     expect(recomputeMock.recompute).toHaveBeenCalledWith(2026);
     const results = await readPublicJson<SeasonResults>("results/2026.json");
-    expect(results?.[0]?.teamResults[0]?.score).toBe(0);
+    const roundResult = results?.find((entry) => entry.roundId === seed.job.roundId);
+    expect(roundResult?.teamResults[0]?.score).toBe(0);
   });
 
   it("preserves leased date and override state when replaying a terminal durable result", async () => {
@@ -409,6 +415,7 @@ describe("igcValidationWorker queue transaction", () => {
         validation.overriddenBy = "admin-1";
         validation.overriddenAt = "2026-07-14T11:30:00.000Z";
         delete validation.date;
+        // raw round fixture: IGC validation content override
         await writePrivateJson(seed.path, concurrentlyEdited);
         return response;
       });
@@ -574,6 +581,7 @@ describe("igcValidationWorker queue transaction", () => {
       const validation = currentValidation(replacement);
       if (validation === undefined) throw new Error("Validation fixture has no validation state");
       validation.validationAttemptId = replacementAttemptId;
+      // raw round fixture: IGC validation content override
       await writePrivateJson(seed.path, replacement);
       return { signature: "invalid", faiStatus: "FAILED" };
     });
@@ -596,6 +604,7 @@ describe("igcValidationWorker queue transaction", () => {
       if (flight === null || flight === undefined) throw new Error("Validation fixture has no flight");
       flight.isManualLog = true;
       converted = concurrent;
+      // raw round fixture: IGC validation content override
       await writePrivateJson(seed.path, concurrent);
       return { signature: "invalid", faiStatus: "FAILED" };
     });
@@ -756,7 +765,8 @@ describe("igcValidationWorker queue transaction", () => {
 
     expect(recomputeMock.recompute).toHaveBeenCalledWith(2026);
     const results = await readPublicJson<SeasonResults>("results/2026.json");
-    expect(results?.[0]?.teamResults[0]?.score).toBe(100);
+    const roundResult = results?.find((entry) => entry.roundId === seed.job.roundId);
+    expect(roundResult?.teamResults[0]?.score).toBe(100);
   });
 
   it("retries Complete-round derived results after a post-commit poison failure", async () => {
@@ -775,7 +785,8 @@ describe("igcValidationWorker queue transaction", () => {
 
     expect(recomputeMock.recompute).toHaveBeenCalledTimes(2);
     const results = await readPublicJson<SeasonResults>("results/2026.json");
-    expect(results?.[0]?.teamResults[0]?.score).toBe(100);
+    const roundResult = results?.find((entry) => entry.roundId === seed.job.roundId);
+    expect(roundResult?.teamResults[0]?.score).toBe(100);
   });
 
   it("reconciles derived outputs for a matching terminal attempt from the poison queue", async () => {
@@ -786,6 +797,7 @@ describe("igcValidationWorker queue transaction", () => {
     validation.signature = "valid";
     validation.faiStatus = "PASSED";
     validation.checkedAt = "2026-07-14T12:00:00.000Z";
+    // raw round fixture: IGC validation content override
     await writePrivateJson(seed.path, committed);
     await writeValidationResult(seed.job.validationAttemptId, validation);
 
@@ -807,6 +819,7 @@ describe("igcValidationWorker queue transaction", () => {
     const validation = currentValidation(superseded);
     if (validation === undefined) throw new Error("Validation fixture has no validation state");
     validation.validationAttemptId = randomUUID();
+    // raw round fixture: IGC validation content override
     await writePrivateJson(seed.path, superseded);
     await writeValidationResult(seed.job.validationAttemptId, {
       signature: "invalid",
@@ -835,6 +848,7 @@ describe("igcValidationWorker queue transaction", () => {
     const flight = manual.teams[0]?.pilots[0]?.flight;
     if (flight === null || flight === undefined) throw new Error("Validation fixture has no flight");
     flight.isManualLog = true;
+    // raw round fixture: IGC validation content override
     await writePrivateJson(seed.path, manual);
     await writeValidationResult(seed.job.validationAttemptId, {
       signature: "invalid",

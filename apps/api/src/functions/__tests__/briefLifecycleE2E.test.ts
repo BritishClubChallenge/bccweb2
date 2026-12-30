@@ -14,28 +14,15 @@
  * seasons, wording) ARE seeded directly.
  */
 
-import { createHash, randomUUID } from "node:crypto";
-import type {
-  Pilot,
-  Round,
-  RoundBrief,
-  Season,
-  SignToFlyWording,
-} from "@bccweb/types";
+import type { Round, RoundBrief } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { invoke, invokeQueue, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
-  makeClub,
-  makeClubTeam,
-  makeConfig,
-  makePilot,
-  makeSite,
-  makeUser,
+  ensureSignToFlyWording,
   privateBlobExists,
   readPrivateJson,
-  writePrivateJson,
-  writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import * as pureTrack from "../../lib/puretrack.js";
 
 // ─── External-service mocks (deterministic + no real I/O) ─────────────────────
@@ -91,93 +78,6 @@ import "../signatures.js";
 import "../signaturesReflect.js";
 import "../brief.js";
 
-interface E2ECtx {
-  year: number;
-  clubId: string;
-  siteId: string;
-  pilotId: string;
-  adminUserId: string;
-  adminEmail: string;
-  pilotUserId: string;
-  pilotEmail: string;
-}
-
-async function seedBaseEntities(): Promise<E2ECtx> {
-  // Scope this test's data to a high random year to avoid collisions with
-  // other tests in the same Azurite container.
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-
-  const club = await makeClub({ id: randomUUID(), name: "E2E Test Club" });
-  await makeClubTeam({ clubId: club.id, clubName: club.name, seasonYear: year, teamName: "Alpha" });
-  const site = await makeSite({
-    id: randomUUID(),
-    name: "Milk Hill",
-    clubId: club.id,
-  });
-
-  await makeConfig({});
-
-  await writePublicJson(`seasons/${year}.json`, {
-    id: `season-${year}`,
-    year,
-    active: true,
-    rounds: [],
-    leagueTable: [],
-  } satisfies Season);
-
-  // Patch pilot with snapshot-able fields so lockRound can take a snapshot.
-  const pilot = await makePilot({
-    id: randomUUID(),
-    firstName: "E2E",
-    lastName: "Pilot",
-    clubId: club.id,
-  });
-  const patched: Pilot = {
-    ...pilot,
-    bhpaNumber: 654321,
-    helmetColour: "red",
-    harnessType: "pod",
-    harnessColour: "black",
-    wingManufacturer: { id: randomUUID(), name: "Ozone" },
-    wingModel: "Zeno",
-    wingColours: "green/white",
-    emergencyContactName: "Emergency Contact",
-    emergencyPhoneNumber: "07123456789",
-    medicalInfo: "none",
-    person: { ...pilot.person, phoneNumber: "07999000111" },
-  };
-  await writePrivateJson(`pilots/${pilot.id}.json`, patched);
-
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId: club.id });
-  const { user: pilotUser } = await makeUser({
-    roles: ["Pilot"],
-    pilotId: pilot.id,
-    clubId: club.id,
-  });
-
-  // Sign-to-fly wording (signOwnSlot reads this).
-  const markdown = "Sign to fly wording";
-  await writePrivateJson("sign-to-fly/wording/1.json", {
-    version: 1,
-    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
-    markdown,
-    createdAt: new Date().toISOString(),
-    createdBy: "vitest",
-  } satisfies SignToFlyWording);
-  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
-
-  return {
-    year,
-    clubId: club.id,
-    siteId: site.id,
-    pilotId: pilot.id,
-    adminUserId: admin.id,
-    adminEmail: admin.email,
-    pilotUserId: pilotUser.id,
-    pilotEmail: pilotUser.email,
-  };
-}
-
 describe("brief lifecycle end-to-end via API handlers (no direct brief blob writes)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -191,58 +91,27 @@ describe("brief lifecycle end-to-end via API handlers (no direct brief blob writ
   });
 
   test("create seeds brief -> PUT /brief edit -> brief-complete freezes -> sign -> lock refreshes derived", async () => {
-    const base = await seedBaseEntities();
     const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
-
-    const createRes = await invoke(
-      "createRound",
-      makeAuthRequest(base.adminUserId, base.adminEmail, {
-        method: "POST",
-        body: {
-          date: `${base.year}-06-09`,
-          siteId: base.siteId,
-          seasonYear: base.year,
-          organisingClubId: base.clubId,
-          briefingTime: "10:00",
-          landByTime: "18:00",
-          checkInByTime: "19:00",
-        },
-      }),
-    );
-    expect(createRes.status).toBe(201);
-    const roundId = (createRes.jsonBody as Round).id;
+    const built = await buildRound({
+      state: "Proposed",
+      organisingClubName: "E2E Test Club",
+      siteName: "Milk Hill",
+      briefTimes: { briefingTime: "10:00", landByTime: "18:00", checkInByTime: "19:00" },
+      teams: [{ teamName: "Alpha", clubName: "E2E Test Club", slots: [{}] }],
+    });
+    const roundId = built.id;
+    const teamId = built.round.teams[0].id;
+    const slotUser = built.teams[0].slots[0].pilotUser;
+    if (!slotUser) throw new Error("e2e fixture: missing pilot user");
+    const base = {
+      adminUserId: built.admin.id,
+      adminEmail: built.admin.email,
+      pilotUserId: slotUser.id,
+      pilotEmail: slotUser.email,
+    };
+    await ensureSignToFlyWording();
     // Brief is seeded at round-create, not at confirm.
     expect(await privateBlobExists(`round-briefs/${roundId}.json`)).toBe(true);
-
-    const addTeamRes = await invoke(
-      "addTeam",
-      makeAuthRequest(base.adminUserId, base.adminEmail, {
-        method: "POST",
-        params: { id: roundId },
-        body: { clubId: base.clubId, teamName: "Alpha" },
-      }),
-    );
-    expect(addTeamRes.status).toBe(200);
-    const teamId = ((addTeamRes.jsonBody as Round).teams[0]).id;
-
-    const addPilotRes = await invoke(
-      "addPilot",
-      makeAuthRequest(base.adminUserId, base.adminEmail, {
-        method: "POST",
-        params: { id: roundId, teamId },
-        body: { pilotId: base.pilotId, isScoring: true },
-      }),
-    );
-    expect(addPilotRes.status).toBe(200);
-
-    // Filled slots need a snapshot to pass brief-complete's roster gate.
-    const roundForSnapshot = (await readPrivateJson<Round>(`rounds/${roundId}.json`))!;
-    for (const team of roundForSnapshot.teams) {
-      for (const slot of team.pilots) {
-        if (slot.status === "Filled" && slot.pilotId) slot.snapshot = { wingClass: "EN B", pilotRating: "Pilot" };
-      }
-    }
-    await writePrivateJson(`rounds/${roundId}.json`, roundForSnapshot);
 
     const confirmRes = await invoke(
       "confirmRound",

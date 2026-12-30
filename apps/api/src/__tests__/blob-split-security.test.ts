@@ -20,8 +20,8 @@ import {
   writePublicJson,
   writePrivateJson,
   makeUser,
-  makeRound,
 } from "./helpers/seed.js";
+import { buildRound } from "./helpers/roundStateBuilder.js";
 import { makeRequest, makeAuthRequest, invoke } from "./helpers/api.js";
 
 // Import function modules to trigger handler registration via mocked app.http()
@@ -100,7 +100,7 @@ describe("Blob split security — private blobs are NOT anonymously readable", (
 describe("Blob split security — API serves private data to authenticated users", () => {
   test("GET /api/rounds/{id} with valid token returns 200", async () => {
     const { user } = await makeUser({ roles: ["Pilot"] });
-    const round = await makeRound();
+    const round = (await buildRound()).round;
 
     const req = makeAuthRequest(user.id, user.email, {
       method: "GET",
@@ -127,7 +127,7 @@ describe("Blob split security — API serves private data to authenticated users
 
 describe("Blob split security — API rejects unauthenticated access to private data", () => {
   test("GET /api/rounds/{id} without token returns 401", async () => {
-    const round = await makeRound();
+    const round = (await buildRound()).round;
 
     const req = makeRequest({
       method: "GET",

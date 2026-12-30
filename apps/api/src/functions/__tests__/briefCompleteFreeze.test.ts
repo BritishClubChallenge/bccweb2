@@ -24,17 +24,17 @@
 
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Round, RoundBrief, Season, Signature } from "@bccweb/types";
+import type { Round, RoundBrief, Signature } from "@bccweb/types";
 import { BriefSchema } from "@bccweb/schemas";
 
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
-  makeUser,
   readPrivateJson,
   writePrivateJson,
-  writePublicJson,
   privateBlobExists,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getPrivateBlobClient } from "../../lib/blob.js";
 import { readJson } from "../../lib/blobJson.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
@@ -69,62 +69,54 @@ async function seedConfirmedRound(opts: {
   const slotFilled = opts.slotFilled ?? true;
   const withSnapshot = opts.withSnapshot ?? true;
 
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-  const clubId = randomUUID();
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId });
-  const pilotId = randomUUID();
-  const teamId = randomUUID();
-  const roundId = randomUUID();
-
-  const round: Round = {
-    id: roundId,
-    date: `${year}-06-09`,
-    status: "Confirmed",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: {
-      id: randomUUID(),
-      name: "Milk Hill",
-      parkingW3W: "filled.count.soap",
-      briefingW3W: "brief.count.soap",
-      takeOffW3W: "takeoff.count.soap",
-    },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year },
+  const slotSpec = !slotFilled
+    ? { empty: true as const }
+    : !withSnapshot
+      ? { unsnapshotted: true as const }
+      : {};
+  let built = await buildRound({
+    state: signToFly ? "BriefComplete" : "Confirmed",
+    siteName: "Milk Hill",
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
     teams: [
       {
-        id: teamId,
         teamName: "Alpha",
-        club: { id: clubId, name: "Test Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: slotFilled ? "Filled" : "Empty",
-            accountedFor: false,
-            signToFly,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId: slotFilled ? pilotId : null,
-            snapshot: withSnapshot ? { wingClass: "EN B", pilotRating: "Pilot" } : null,
-            flight: null,
-          },
-        ],
+        clubName: "Test Club",
+        slots: [signToFly ? { ...slotSpec, signed: true } : slotSpec],
       },
     ],
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await writePublicJson(`seasons/${year}.json`, {
-    id: `season-${year}`,
-    year,
-    active: true,
-    rounds: [roundId],
-    leagueTable: [],
-  } satisfies Season);
+  });
+  if (signToFly) {
+    const reopenRes = await invoke(
+      "reopenBrief",
+      makeAuthRequest(built.admin.id, built.admin.email, {
+        method: "POST",
+        params: { id: built.id },
+      }),
+    );
+    if (reopenRes.status !== 200) {
+      throw new Error(`seedConfirmedRound: reopenBrief returned ${reopenRes.status}`);
+    }
+    built = { ...built, round: { ...built.round, status: "Confirmed" } };
+  }
+  await getPrivateContainer()
+    .getBlobClient(`round-briefs/${built.id}.json`)
+    .deleteIfExists();
 
-  return { roundId, teamId, pilotId, clubId, adminUserId: admin.id, adminEmail: admin.email, year };
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) throw new Error("seedConfirmedRound: built round is missing team/pilot");
+  return {
+    roundId: built.id,
+    teamId: team.id,
+    pilotId,
+    clubId: built.club?.id ?? "",
+    adminUserId: built.admin.id,
+    adminEmail: built.admin.email,
+    year: built.seasonYear,
+  };
 }
 
 function makeBrief(ctx: Ctx, over: Partial<RoundBrief> = {}): RoundBrief {

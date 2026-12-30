@@ -8,9 +8,9 @@ import { makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
   makeClub,
   makeClubTeam,
-  makeRound,
   makeUser,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../teams.js";
 
 const ctx = { log: () => undefined } as never;
@@ -45,7 +45,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
       seasonYear: year,
       teamName: "Bravo",
     });
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const res = await callAddTeam(user.id, user.email, round.id, club.id, "Bravo");
@@ -61,7 +61,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
   test("rejects with 400 UNKNOWN_TEAM_NAME when no ClubTeam matches", async () => {
     const year = 3000 + Math.floor(Math.random() * 6_000);
     const club = await makeClub({});
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const res = await callAddTeam(user.id, user.email, round.id, club.id, "Ghost");
@@ -79,7 +79,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
       seasonYear: otherYear,
       teamName: "OldGuard",
     });
-    const round = await makeRound({ seasonYear: roundYear });
+    const round = (await buildRound({ state: "Proposed", seasonYear: roundYear })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const res = await callAddTeam(user.id, user.email, round.id, club.id, "OldGuard");
@@ -97,7 +97,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
       seasonYear: year,
       teamName: "Charlie",
     });
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const res = await callAddTeam(user.id, user.email, round.id, myClub.id, "Charlie");
@@ -115,7 +115,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
       seasonYear: year,
       teamName: "DeltaForce",
     });
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const res = await callAddTeam(user.id, user.email, round.id, club.id, "  deltaforce  ");
@@ -128,7 +128,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
   test("returns 400 when teamName field missing", async () => {
     const year = 3000 + Math.floor(Math.random() * 6_000);
     const club = await makeClub({});
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const entry = getRegisteredHandler("addTeam");
@@ -164,7 +164,7 @@ describe("POST /api/rounds/{id}/teams — ClubTeam validation", () => {
       seasonYear: year,
       teamName: "Echo",
     });
-    const round = await makeRound({ seasonYear: year });
+    const round = (await buildRound({ state: "Proposed", seasonYear: year })).round;
     const { user } = await makeUser({ roles: ["Admin"], emailVerified: true });
 
     const first = await callAddTeam(user.id, user.email, round.id, club.id, "Echo");

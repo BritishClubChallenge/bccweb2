@@ -23,11 +23,10 @@ import { makeAuthRequest, makeRequest, invoke } from "../../__tests__/helpers/ap
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
   makeUser,
-  makeRound,
   readPrivateJson,
   readPublicJson,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../roundsMutate.js";
 
 // ─── The pinned spec ──────────────────────────────────────────────────────────
@@ -102,32 +101,12 @@ async function publicStatus(id: string): Promise<RoundStatus | undefined> {
   return index?.find((summary) => summary.id === id)?.status;
 }
 
-/**
- * Seed a round parked at `status`. The status is forced by a direct blob write
- * because `makeRound` reaches its statuses through `transitionRound`
- * (seed.ts:377) — the very machinery under test — and its handlers demand a
- * full roster snapshot these fixtures deliberately skip.
- */
+/** Seed a round parked at `status` through the real transition handlers. */
 async function seedRoundAt(
   status: RoundStatus,
-  overrides: { clubId?: string } = {},
 ): Promise<{ round: Round; clubId: string }> {
-  const clubId = overrides.clubId ?? randomUUID();
-
-  const created = await makeRound({
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-  });
-
-  const round = await readRound(created.id);
-  round.status = status;
-  // Production sets isLocked at Locked and nowhere else (completeRound clears it,
-  // roundsMutate.ts:1457). None of these four transitions read isLocked, but a
-  // fixture that lied about it would be a trap for the next reader.
-  round.isLocked = status === "Locked";
-  await writePrivateJson(`rounds/${created.id}.json`, round);
-
-  return { round, clubId };
+  const built = await buildRound({ state: status, organisingClubName: "Test Club" });
+  return { round: built.round, clubId: built.club!.id };
 }
 
 function post(

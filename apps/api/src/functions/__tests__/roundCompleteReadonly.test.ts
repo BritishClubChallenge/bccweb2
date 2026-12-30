@@ -1,71 +1,39 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { beforeEach, describe, expect, it } from "vitest";
-import { randomUUID } from "crypto";
-import type { Flight, Round, Team } from "@bccweb/types";
+import type { Round } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
   makeUser,
-  makeRound,
-  makePilot,
   readPrivateJson,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../flights.js";
 import "../teams.js";
 
 async function seedRoundWithFlight(status: Round["status"]) {
-  const clubId = randomUUID();
-  const pilot = await makePilot({ clubId });
-
-  const flight: Flight = {
-    id: randomUUID(),
-    distance: 42,
-    scoringType: "XC",
-    score: 0,
-    wingFactor: 1,
-    isManualLog: false,
-  };
-
-  const team: Team = {
-    id: randomUUID(),
-    teamName: "Alpha",
-    club: { id: clubId, name: "Test Club" },
-    score: 0,
-    captainPilotId: null,
-    pilots: [
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
+    teams: [
       {
-        placeInTeam: 1,
-        pilotId: pilot.id,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        snapshot: null,
-        flight,
+        teamName: "Alpha",
+        clubName: "Test Club",
+        slots: [
+          status === "Locked" || status === "Complete"
+            ? { flight: { distance: 42, scoringType: "XC" } }
+            : {},
+        ],
       },
     ],
-  };
-
-  const round = await makeRound({
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-    teams: [team],
   });
-
-  // Force the terminal status directly — the transition handlers require a full
-  // roster snapshot this fixture deliberately skips.
-  const stored = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-  if (stored) {
-    stored.status = status;
-    stored.isLocked = status === "Locked" || status === "Complete";
-    await writePrivateJson(`rounds/${round.id}.json`, stored);
+  const team = built.round.teams[0];
+  const flight = team.pilots[0].flight;
+  if ((status === "Locked" || status === "Complete") && !flight) {
+    throw new Error("seedRoundWithFlight: expected a logged flight");
   }
-
-  return { round, team, pilot, flight };
+  return { round: built.round, team, flight };
 }
 
 describe("DELETE flight — lock-state (issue 3)", () => {
@@ -79,7 +47,7 @@ describe("DELETE flight — lock-state (issue 3)", () => {
       "deleteFlight",
       makeAuthRequest(user.id, user.email, {
         method: "DELETE",
-        params: { id: round.id, flightId: flight.id },
+        params: { id: round.id, flightId: flight!.id },
       }),
     );
 
@@ -96,13 +64,13 @@ describe("DELETE flight — lock-state (issue 3)", () => {
       "deleteFlight",
       makeAuthRequest(user.id, user.email, {
         method: "DELETE",
-        params: { id: round.id, flightId: flight.id },
+        params: { id: round.id, flightId: flight!.id },
       }),
     );
 
     expect(res.status).toBe(409);
     const after = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    expect(after?.teams[0].pilots[0].flight?.id).toBe(flight.id);
+    expect(after?.teams[0].pilots[0].flight?.id).toBe(flight!.id);
   });
 });
 

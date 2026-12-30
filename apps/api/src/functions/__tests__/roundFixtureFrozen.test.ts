@@ -1,33 +1,26 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { beforeEach, describe, expect, it } from "vitest";
-import { randomUUID } from "crypto";
 import type { HttpResponseInit } from "@azure/functions";
 import type {
-  Flight,
   FrozenRoundStatus,
   Round,
   RoundBrief,
   RoundStatus,
-  Site,
-  Team,
 } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
-  makeUser,
-  makeRound,
-  makePilot,
   makeSite,
+  makeUser,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../roundsMutate.js";
 
-// Two visibly different hills. `makeSite` cannot seed W3W values (SeedSiteOptions
-// is { id, name, clubId } only) and `makeRound` re-creates sites/{siteId}.json,
-// clobbering anything written beforehand — so the round's embedded site sub-object
-// is patched AFTER makeRound returns, which is what updateRound actually reads.
+// Two visibly different hills. `makeSite` and `buildRound` seed site content
+// through the real site handler, so no raw site override is needed.
 const HILL_A = {
   name: "Hill A",
   parkingW3W: "alpha.alpha.alpha",
@@ -64,29 +57,20 @@ async function readBrief(id: string): Promise<RoundBrief> {
 
 async function seedFixtureRound(
   status: RoundStatus,
-  overrides: { clubId?: string; siteName?: string; teams?: Round["teams"] } = {},
+  overrides: {
+    siteName?: string;
+    siteW3W?: { parkingW3W: string; briefingW3W: string; takeOffW3W: string };
+  } = {},
 ): Promise<{ round: Round; clubId: string }> {
-  const clubId = overrides.clubId ?? randomUUID();
-
-  const created = await makeRound({
-    organisingClubId: clubId,
+  const built = await buildRound({
+    state: status,
     organisingClubName: "Test Club",
     siteName: overrides.siteName ?? "Test Site",
-    ...(overrides.teams !== undefined && { teams: overrides.teams }),
+    siteParkingW3W: overrides.siteW3W?.parkingW3W,
+    siteBriefingW3W: overrides.siteW3W?.briefingW3W,
+    siteTakeOffW3W: overrides.siteW3W?.takeOffW3W,
   });
-
-  // Force the status directly — the real transition handlers require a full
-  // roster snapshot these fixtures deliberately skip.
-  const round = await readRound(created.id);
-  round.status = status;
-  // Production sets isLocked at Locked and NOWHERE else: completeRound clears it
-  // (roundsMutate.ts:1457, asserted by roundLifecycle.integration.test.ts:199), so
-  // a Complete round carries isLocked === false. Anything wider here would let the
-  // current `r.isLocked` guard catch Complete and hide the hole under test.
-  round.isLocked = status === "Locked";
-  await writePrivateJson(`rounds/${created.id}.json`, round);
-
-  return { round, clubId };
+  return { round: built.round, clubId: built.club!.id };
 }
 
 function updateRound(
@@ -166,30 +150,18 @@ describe("updateRound — round and brief must describe the same hill (issue 272
   it("BriefComplete: site change rejected, round site still matches the brief", async () => {
     const { round, clubId } = await seedFixtureRound("BriefComplete", {
       siteName: HILL_A.name,
+      siteW3W: HILL_A,
     });
-
-    // Patch the round's embedded site AFTER makeRound (which overwrites the site
-    // blob); updateRound reads and rewrites this sub-object.
-    round.site = { id: round.site.id, ...HILL_A };
-    await writePrivateJson(`rounds/${round.id}.json`, round);
-
-    const brief: RoundBrief = {
-      roundId: round.id,
-      generatedAt: "2026-06-01T08:00:00.000Z",
-      date: round.date,
-      siteName: HILL_A.name,
-      parkingW3W: HILL_A.parkingW3W,
-      briefingW3W: HILL_A.briefingW3W,
-      takeOffW3W: HILL_A.takeOffW3W,
-      teams: [],
-    };
-    await writePrivateJson(`round-briefs/${round.id}.json`, brief);
 
     // Site B must be a real, readable blob: updateRound 409s with "Site not found"
     // when it is missing (roundsMutate.ts:385-392), which would be a false green.
-    const createdB = await makeSite({ name: HILL_B.name, clubId });
-    const siteB: Site = { ...createdB, ...HILL_B };
-    await writePrivateJson(`sites/${siteB.id}.json`, siteB);
+    const siteB = await makeSite({
+      name: HILL_B.name,
+      clubId,
+      parkingW3W: HILL_B.parkingW3W,
+      briefingW3W: HILL_B.briefingW3W,
+      takeOffW3W: HILL_B.takeOffW3W,
+    });
 
     const { user } = await makeUser({ roles: ["Admin"] });
 
@@ -231,43 +203,23 @@ describe("updateRound — date change at Complete (issue 272)", () => {
   beforeEach(() => resetAllBuckets());
 
   it("Complete: date change rejected, flight date-validation left intact", async () => {
-    const clubId = randomUUID();
-    const pilot = await makePilot({ clubId });
+    const built = await buildRound({
+      state: "Complete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{ flight: { distance: 42, scoringType: "XC" } }] }],
+    });
+    const round = built.round;
 
-    const flight: Flight = {
-      id: randomUUID(),
-      distance: 42,
-      scoringType: "XC",
-      score: 0,
-      wingFactor: 1,
-      isManualLog: false,
-      validation: { date: "valid" },
-      sanityFlags: ["IGC_DATE_MISMATCH"],
-    };
+    const path = `rounds/${round.id}.json`;
+    const stored = await readPrivateJson<Round>(path);
+    if (!stored) throw new Error(`Round ${round.id} missing`);
+    const flight = stored.teams[0].pilots[0].flight;
+    if (!flight) throw new Error("flight missing from built Complete round");
+    flight.validation = { date: "valid" };
+    flight.sanityFlags = ["IGC_DATE_MISMATCH"];
+    // raw round fixture: Complete round flight validation content (logFlight has no IGC validation fields)
+    await writePrivateJson(path, stored);
 
-    const team: Team = {
-      id: randomUUID(),
-      teamName: "Alpha",
-      club: { id: clubId, name: "Test Club" },
-      score: 0,
-      captainPilotId: null,
-      pilots: [
-        {
-          placeInTeam: 1,
-          pilotId: pilot.id,
-          isScoring: true,
-          status: "Filled",
-          accountedFor: true,
-          signToFly: false,
-          noScore: false,
-          pilotPoints: 0,
-          snapshot: null,
-          flight,
-        },
-      ],
-    };
-
-    const { round } = await seedFixtureRound("Complete", { clubId, teams: [team] });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const res = await updateRound(user, round.id, { date: "2025-07-20" });

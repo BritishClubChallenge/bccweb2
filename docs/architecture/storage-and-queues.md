@@ -111,9 +111,16 @@ valid for non-JSON artifacts and explicitly justified lease/index operations.
   `{error, path, schema}` — never field values (actual values are logged server-side
   only).
 - **Test-fixture raw access**: `apps/api/src/__tests__/helpers/seed.ts` prefers handlers,
-  but its banner allows bootstrap, controlled fixture overrides, deliberately corrupt
-  negative fixtures, and assertion reads. A new category must update the banner and this
-  section.
+  but its banner allows bootstrap, controlled non-round fixture overrides, deliberately
+  corrupt negative fixtures, and assertion reads. Round lifecycle states and rosters in
+  tests are built by `apps/api/src/__tests__/helpers/roundStateBuilder.ts` driving the
+  real handlers — never a literal `Round` document or a direct round-blob write. Retained
+  content/negative raw round writes carry a `// raw round fixture: <reason>` marker; the
+  exact low-level literal/raw exemption allowlists (including the storage-primitive
+  `lib/__tests__/recordTransaction.test.ts` round lease-ordering fixture) and the
+  Retained raw fixtures register are pinned by
+  `apps/api/src/__tests__/roundFixtureGuard.test.ts`. A new category must update the
+  banner and this section.
 
 ## Storage Queues
 

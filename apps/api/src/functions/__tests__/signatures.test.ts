@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { Round, RoundBrief, Signature, SignToFlyWording } from "@bccweb/types";
+import type { Round, RoundBrief, Signature } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
-import { makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { ensureSignToFlyWording, makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { signaturePath, listSignaturesForRound } from "../../lib/signTofly/ledger.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
@@ -113,6 +114,7 @@ describe("signature endpoints", () => {
     round.teams[0].pilots[0].snapshot = null;
     round.teams[0].pilots[0].signToFly = false;
     round.teams[0].pilots[0].accountedFor = false;
+    // raw round fixture: coordinator roster swap after signing (regression #260)
     await writePrivateJson(`rounds/${ctx.roundId}.json`, round);
 
     const second = await sign(ctx, pilotBUser.id, pilotBUser.email);
@@ -143,6 +145,7 @@ describe("signature endpoints", () => {
     round.teams[0].pilots[0].snapshot = null;
     round.teams[0].pilots[0].signToFly = false;
     round.teams[0].pilots[0].accountedFor = false;
+    // raw round fixture: coordinator roster swap after signing (double swap)
     await writePrivateJson(`rounds/${ctx.roundId}.json`, round);
 
     const second = await sign(ctx, pilotBUser.id, pilotBUser.email);
@@ -153,6 +156,7 @@ describe("signature endpoints", () => {
     round.teams[0].pilots[0].snapshot = null;
     round.teams[0].pilots[0].signToFly = false;
     round.teams[0].pilots[0].accountedFor = false;
+    // raw round fixture: coordinator roster swap back to original pilot
     await writePrivateJson(`rounds/${ctx.roundId}.json`, round);
 
     // The original pilot's self-sign hits their OWN pre-existing v1 blob
@@ -234,43 +238,34 @@ async function seedSignableRound(overrides: {
   status?: Round["status"];
   slotStatus?: "Empty" | "Filled";
 } = {}): Promise<SignContext> {
-  await seedWording();
-  const pilotId = randomUUID();
-  const { user } = await makeUser({ roles: ["Pilot"], pilotId });
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status: overrides.status ?? "BriefComplete",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: randomUUID(), name: "Test Club" },
-    season: { year: 2026 },
-    teams: [{
-      id: teamId,
-      teamName: "A",
-      club: { id: randomUUID(), name: "Test Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: 1,
-        isScoring: true,
-        status: overrides.slotStatus ?? "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId,
-        snapshot: null,
-        flight: null,
-      }],
-    }],
+  await ensureSignToFlyWording();
+  const built = await buildRound({
+    state: overrides.status ?? "BriefComplete",
+    organisingClubName: "Test Club",
+    siteName: "Milk Hill",
+    teams: [{ teamName: "A", clubName: "Test Club", slots: [{}] }],
+  });
+  const team = built.round.teams[0];
+  const slot = team?.pilots[0];
+  const slotUser = built.teams[0]?.slots[0]?.pilotUser;
+  if (!team || !slot?.pilotId || !slotUser) {
+    throw new Error("seedSignableRound: built round is missing team/pilot/user");
+  }
+  if (overrides.slotStatus === "Empty") {
+    const roundPath = `rounds/${built.id}.json`;
+    const round = await readPrivateJson<Round>(roundPath);
+    if (!round) throw new Error(`seedSignableRound: round ${built.id} missing`);
+    round.teams[0].pilots[0].status = "Empty";
+    // raw round fixture: malformed Empty slot retaining its pilotId to reach the slot-status gate
+    await writePrivateJson(roundPath, round);
+  }
+  return {
+    roundId: built.id,
+    teamId: team.id,
+    pilotId: slot.pilotId,
+    userId: slotUser.id,
+    email: slotUser.email,
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await seedBrief(roundId, 1);
-  return { roundId, teamId, pilotId, userId: user.id, email: user.email };
 }
 
 async function sign(ctx: SignContext, userId = ctx.userId, email = ctx.email) {
@@ -285,19 +280,6 @@ async function sign(ctx: SignContext, userId = ctx.userId, email = ctx.email) {
       },
     }),
   );
-}
-
-async function seedWording(): Promise<void> {
-  const markdown = "Sign to fly wording";
-  const wording: SignToFlyWording = {
-    version: 1,
-    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
-    markdown,
-    createdAt: new Date().toISOString(),
-    createdBy: "vitest",
-  };
-  await writePrivateJson("sign-to-fly/wording/1.json", wording);
-  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
 }
 
 // Frozen brief: signOwnSlot's G2 gate requires hash === computeBriefHash(brief).
