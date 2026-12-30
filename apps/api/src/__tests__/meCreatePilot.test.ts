@@ -13,7 +13,7 @@ vi.mock("../lib/blob.js", async () => {
   const actual = await vi.importActual<typeof import("../lib/blob.js")>("../lib/blob.js");
   return {
     ...actual,
-    writeBlob: (path: string, data: unknown, leaseId?: string, options?: { ifNoneMatch?: string }) => {
+    writeBlob: (path: string, data: unknown, leaseId?: string, options?: { ifNoneMatch?: "*" }) => {
       writeBlobSpy(path, data, leaseId, options);
       if (blobControl.failPublicPilotIndexWrite && path === "pilots.json") {
         return Promise.reject(new Error("simulated public pilots index write failure"));

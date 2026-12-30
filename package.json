@@ -10,6 +10,7 @@
     "build": "npm run build --workspaces --if-present",
     "analyze": "ANALYZE=1 make build-web",
     "test": "node scripts/with-azurite.mjs -- vitest run",
+    "test:memory": "BCC_TEST_STORAGE=memory npx vitest run --project @bccweb/api",
     "test:watch": "node scripts/with-azurite.mjs -- vitest",
     "test:coverage": "node scripts/with-azurite.mjs -- vitest run --coverage",
     "lint": "npm run lint --workspaces --if-present && eslint tests/e2e scripts --max-warnings 0 && npm run license:check",

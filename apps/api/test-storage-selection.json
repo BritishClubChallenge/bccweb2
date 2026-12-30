@@ -1,0 +1,34 @@
+{
+  "azureEmulator": [
+    "src/__tests__/blob-split-security.test.ts",
+    "src/functions/__tests__/rescoreQueue.test.ts",
+    "src/functions/__tests__/roundRegistration.lease.test.ts",
+    "src/functions/__tests__/teamsCaptain.concurrency.test.ts",
+    "src/lib/__tests__/blob.test.ts",
+    "src/lib/__tests__/puretrack.test.ts",
+    "src/lib/__tests__/telemetry.integration.test.ts",
+    "src/lib/__tests__/puretrack.integration.test.ts",
+    "src/lib/__tests__/blob.lease.test.ts",
+    "src/lib/__tests__/blob.roundAndBriefLease.test.ts",
+    "src/lib/__tests__/blob.writeConditions.test.ts",
+    "src/lib/__tests__/blobJson.test.ts",
+    "src/lib/__tests__/recordTransaction.test.ts",
+    "src/lib/__tests__/roundRecord.test.ts",
+    "src/lib/__tests__/recompute.test.ts",
+    "src/lib/__tests__/puretrackStatus.test.ts",
+    "src/lib/__tests__/puretrackOwnerCas.test.ts",
+    "src/lib/__tests__/igcValidationJob.test.ts",
+    "src/lib/__tests__/blobStore.azure.test.ts",
+    "src/lib/signTofly/__tests__/ledger.test.ts",
+    "src/lib/signTofly/__tests__/reflect.test.ts",
+    "src/lib/signTofly/__tests__/reflect.lease.test.ts"
+  ],
+  "azureMocked": [
+    "src/lib/__tests__/storageClients.test.ts",
+    "src/lib/__tests__/blob.singleton.test.ts",
+    "src/lib/__tests__/blob.ensureIndex.test.ts",
+    "src/lib/__tests__/blob.leaseRenewing.test.ts",
+    "src/lib/__tests__/blob.leaseRetry.test.ts",
+    "src/lib/__tests__/queue.test.ts"
+  ]
+}
