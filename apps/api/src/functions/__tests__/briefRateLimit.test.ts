@@ -10,10 +10,11 @@ import {
   writeEvidence,
 } from "../../__tests__/helpers/evidence.js";
 import {
-  makeRound,
+  makeClub,
   makeUser,
   readPrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 
 const pdfMock = vi.hoisted(() => ({
@@ -92,12 +93,13 @@ async function getBrief(user: { id: string; email: string }, roundId: string): P
 }
 
 async function makeEditableRoundWithBrief(clubId: string): Promise<Round> {
-  const round = await makeRound({
-    organisingClubId: clubId,
-    status: "Confirmed",
+  const club = await makeClub({ id: clubId, name: "Test Club" });
+  const built = await buildRound({
+    state: "Confirmed",
+    organisingClub: club,
   });
-  expect(await readPrivateJson<RoundBrief>(`round-briefs/${round.id}.json`)).toBeTruthy();
-  return round;
+  expect(await readPrivateJson<RoundBrief>(`round-briefs/${built.id}.json`)).toBeTruthy();
+  return built.round;
 }
 
 async function drainUpdateRoundBriefHeavyBucket(
@@ -188,7 +190,11 @@ describe("updateRoundBrief rate-limit ordering", () => {
   it("locked round still returns 409 BRIEF_LOCKED", async () => {
     const clubId = randomUUID();
     const { user: coord } = await makeUser({ roles: ["RoundsCoord"], clubId });
-    const lockedRound = await makeRound({ organisingClubId: clubId, status: "Locked" });
+    const club = await makeClub({ id: clubId, name: "Test Club" });
+    const lockedRound = (await buildRound({
+      state: "Locked",
+      organisingClub: club,
+    })).round;
     const brief = await getBrief(coord, lockedRound.id);
 
     resetAllBuckets();

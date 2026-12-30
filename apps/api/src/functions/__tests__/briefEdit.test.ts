@@ -14,39 +14,21 @@ import { randomUUID } from "node:crypto";
 import type { Round, RoundBrief } from "@bccweb/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
   bootstrapAdmin,
+  makeClub,
   makeUser,
   privateBlobExists,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import * as blobModule from "../../lib/blob.js";
 import "../brief.js";
 
 function ip(): string {
   return `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
-}
-
-function roundObj(id: string, status: Round["status"], clubId: string): Round {
-  return {
-    id,
-    date: "2026-06-15",
-    status,
-    isLocked: status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: {
-      id: randomUUID(),
-      name: "Milk Hill",
-      parkingW3W: "filled.count.soap",
-      briefingW3W: "brief.count.soap",
-      takeOffW3W: "takeoff.count.soap",
-    },
-    organisingClub: { id: clubId, name: "Org Club" },
-    season: { year: 2026 },
-    teams: [],
-  };
 }
 
 function briefObj(id: string, overrides: Partial<RoundBrief> = {}): RoundBrief {
@@ -62,9 +44,21 @@ function briefObj(id: string, overrides: Partial<RoundBrief> = {}): RoundBrief {
 }
 
 async function seedRound(status: Round["status"], clubId: string): Promise<string> {
-  const id = randomUUID();
-  await writePrivateJson(`rounds/${id}.json`, roundObj(id, status, clubId));
-  return id;
+  const club = await makeClub({ id: clubId, name: "Org Club" });
+  const built = await buildRound({
+    state: status,
+    date: "2026-06-15",
+    organisingClub: club,
+    siteName: "Milk Hill",
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
+  });
+  // Tests control brief presence themselves.
+  await getPrivateContainer()
+    .getBlobClient(`round-briefs/${built.id}.json`)
+    .deleteIfExists();
+  return built.id;
 }
 
 function put(

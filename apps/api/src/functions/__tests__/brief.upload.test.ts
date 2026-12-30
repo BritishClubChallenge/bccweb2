@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { Round, RoundBrief } from "@bccweb/types";
 import { invoke, makeAuthRequest, MockHttpRequest } from "../../__tests__/helpers/api.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
   bootstrapAdmin,
   privateBlobExists,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash, diffMaterialFields } from "../../lib/signTofly/briefVersion.js";
 import "../brief.js";
 
@@ -44,21 +46,14 @@ async function adminReq(
   return makeAuthRequest(user.id, user.email, options);
 }
 
-async function seedRound(status: Round["status"], id = randomUUID()): Promise<string> {
-  const round: Round = {
-    id,
-    date: "2026-06-09",
-    status,
-    isLocked: status === "Locked" || status === "Complete",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: randomUUID(), name: "Test Club" },
-    season: { year: 2026 },
-    teams: [],
-  };
-  await writePrivateJson(`rounds/${id}.json`, round);
-  return id;
+async function seedRound(status: Round["status"]): Promise<string> {
+  const built = await buildRound({ state: status });
+  // Fixtures here exercise the absent-brief paths: drop the eager brief created
+  // with the round unless the test seeds its own.
+  await getPrivateContainer()
+    .getBlobClient(`round-briefs/${built.id}.json`)
+    .deleteIfExists();
+  return built.id;
 }
 
 async function seedBrief(
@@ -135,14 +130,10 @@ describe("brief image upload / delete (UUID paths, lease-gated)", () => {
   });
 
   it("B3: upload at BriefComplete is rejected 409 UNDER the round lease and the frozen hash is unchanged", async () => {
-    const id = await seedRound("Confirmed");
+    const id = await seedRound("BriefComplete");
     await seedBrief(id, { frozen: true, imagePaths: [`round-briefs/${id}/${randomUUID()}.jpg`] });
     const before = await readPrivateJson<RoundBrief>(`round-briefs/${id}.json`);
     const hashBefore = computeBriefHash(before!);
-
-    // Simulate T7 freezing the round at BriefComplete.
-    const round = await readPrivateJson<Round>(`rounds/${id}.json`);
-    await writePrivateJson(`rounds/${id}.json`, { ...round!, status: "BriefComplete" });
 
     const res = await invoke("uploadBriefImage", await uploadReq(id, jpegFile()));
 

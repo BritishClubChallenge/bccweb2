@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { Round, RoundBrief, Signature, SignToFlyWording } from "@bccweb/types";
+import type { Round, RoundBrief, Signature } from "@bccweb/types";
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
-import { makeUser, privateBlobExists, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { ensureSignToFlyWording, makeUser, privateBlobExists, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { writeSignature } from "../../lib/signTofly/ledger.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
@@ -119,42 +121,48 @@ describe("R6 — reflectRoundSignToFly re-checks status + frozen version under t
 async function seedSignableRound(
   overrides: { status?: Round["status"] } = {},
 ): Promise<SignContext> {
-  await seedWording();
-  const pilotId = randomUUID();
-  const { user } = await makeUser({ roles: ["Pilot"], pilotId });
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status: overrides.status ?? "BriefComplete",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: randomUUID(), name: "Test Club" },
-    season: { year: 2026 },
-    teams: [{
-      id: teamId,
-      teamName: "A",
-      club: { id: randomUUID(), name: "Test Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: 1,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId,
-        snapshot: null,
-        flight: null,
-      }],
-    }],
+  await ensureSignToFlyWording();
+  const status = overrides.status ?? "BriefComplete";
+  if (status === "Locked") {
+    const built = await buildRound({
+      state: "Locked",
+      organisingClubName: "Test Club",
+      siteName: "Milk Hill",
+      teams: [{ teamName: "A", clubName: "Test Club", slots: [{ empty: true }] }],
+    });
+    await getPrivateContainer()
+      .getBlobClient(`round-briefs/${built.id}.json`)
+      .deleteIfExists();
+    return {
+      roundId: built.id,
+      teamId: built.round.teams[0].id,
+      pilotId: randomUUID(),
+      userId: randomUUID(),
+      email: "unused@example.com",
+    };
+  }
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
+    siteName: "Milk Hill",
+    teams: [{ teamName: "A", clubName: "Test Club", slots: [{}] }],
+  });
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  const slotUser = built.teams[0].slots[0].pilotUser;
+  if (!team || !pilotId || !slotUser) {
+    throw new Error("seedSignableRound: built round is missing team/pilot/user");
+  }
+  await getPrivateContainer()
+    .getBlobClient(`round-briefs/${built.id}.json`)
+    .deleteIfExists();
+  return {
+    roundId: built.id,
+    teamId: team.id,
+    pilotId,
+    userId: slotUser.id,
+    email: slotUser.email,
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  return { roundId, teamId, pilotId, userId: user.id, email: user.email };
 }
 
 async function sign(ctx: SignContext, userId = ctx.userId, email = ctx.email) {
@@ -166,19 +174,6 @@ async function sign(ctx: SignContext, userId = ctx.userId, email = ctx.email) {
       headers: { "x-forwarded-for": "10.0.0.1, 203.0.113.10", "user-agent": "vitest-agent" },
     }),
   );
-}
-
-async function seedWording(): Promise<void> {
-  const markdown = "Sign to fly wording";
-  const wording: SignToFlyWording = {
-    version: 1,
-    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
-    markdown,
-    createdAt: new Date().toISOString(),
-    createdBy: "vitest",
-  };
-  await writePrivateJson("sign-to-fly/wording/1.json", wording);
-  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
 }
 
 async function seedBrief(

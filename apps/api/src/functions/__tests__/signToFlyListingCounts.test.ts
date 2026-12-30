@@ -12,10 +12,8 @@
  *     one occupancy listing (the pre-lease check);
  *   - (c) the reflect job lists the round ledger exactly once per invocation.
  */
-import { randomUUID } from "node:crypto";
-import type { PilotSlot, Round, RoundBrief } from "@bccweb/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
 import {
   listSignaturesForOccupancy,
@@ -75,65 +73,17 @@ describe("sign-to-fly listing counts", () => {
   });
 
   it("reflect on a BriefComplete round: exactly 1 round listing", async () => {
-    const roundId = randomUUID();
-    const round = makeReflectRound(roundId);
-    await writePrivateJson(`rounds/${roundId}.json`, round);
-    await writePrivateJson(
-      `round-briefs/${roundId}.json`,
-      makeReflectBrief(roundId)
-    );
+    const built = await buildRound({
+      state: "BriefComplete",
+      teams: [{ teamName: "Team One", clubName: "Club One", slots: [{}] }],
+    });
+    vi.mocked(listSignaturesForRound).mockClear();
+    vi.mocked(listSignaturesForOccupancy).mockClear();
 
-    await reflectRoundSignToFly(roundId);
+    await reflectRoundSignToFly(built.id);
 
     expect(listSignaturesForRound).toHaveBeenCalledTimes(1);
     expect(listSignaturesForOccupancy).not.toHaveBeenCalled();
   });
 });
 
-function makeReflectRound(roundId: string): Round {
-  return {
-    id: roundId,
-    date: "2026-07-07",
-    status: "BriefComplete",
-    isLocked: true,
-    maxTeams: 1,
-    minimumScore: 0,
-    site: { id: "site-1", name: "Test Site" },
-    season: { year: 2026 },
-    teams: [
-      {
-        id: "team-1",
-        teamName: "Team One",
-        club: { id: "club-1", name: "Club One" },
-        score: 0,
-        pilots: [makeReflectSlot()],
-      },
-    ],
-  };
-}
-
-function makeReflectSlot(): PilotSlot {
-  return {
-    placeInTeam: 1,
-    isScoring: true,
-    status: "Filled",
-    accountedFor: false,
-    signToFly: false,
-    noScore: false,
-    pilotPoints: 0,
-    pilotId: "pilot-1",
-    snapshot: null,
-    flight: null,
-  };
-}
-
-function makeReflectBrief(roundId: string): RoundBrief & { version: number } {
-  return {
-    roundId,
-    generatedAt: "2026-07-07T00:00:00.000Z",
-    date: "2026-07-07",
-    siteName: "Test Site",
-    teams: [],
-    version: 1,
-  };
-}
