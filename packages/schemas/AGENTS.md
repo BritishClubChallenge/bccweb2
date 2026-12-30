@@ -69,3 +69,8 @@ touch a schema.
   deliberately corrupt fixtures, and assertion reads). Round lifecycle states/rosters come from
   `roundStateBuilder` driving the real handlers; retained raw round writes carry the
   `// raw round fixture: <reason>` marker and are pinned by `roundFixtureGuard.test.ts`.
+- The schema layer sits above the blob storage adapter: `blobJson.ts` takes the adapter's
+  `BlobClientHandle`, so observe/enforce parsing, healing telemetry and `BlobShapeError`
+  behave identically on the Azure and in-memory adapters. The shared contract suite
+  (`apps/api/src/lib/__tests__/blobStore.contract.ts`) covers observe/enforce/healing on
+  both.
