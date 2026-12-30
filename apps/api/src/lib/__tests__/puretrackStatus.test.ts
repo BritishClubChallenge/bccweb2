@@ -291,13 +291,15 @@ describe("PureTrack attempt operations", () => {
     for (const status of ["Proposed", "Confirmed", "BriefComplete", "Cancelled"] as const) {
       const round = roundFixture();
       round.status = status;
+      // Terminal previous attempt so only the round-status guard can reject.
+      round.pureTrack = { ...round.pureTrack, status: "ready" };
       await seedRound(round);
       const roundPath = `rounds/${round.id}.json`;
       const before = await bytes(roundPath);
 
       const result = await requestPureTrackAttempt(round.id, { attemptId: "attempt-B" });
 
-      expect(result).toEqual({ updated: false, previousStatus: "processing" });
+      expect(result).toEqual({ updated: false, previousStatus: "ready" });
       expect(await bytes(roundPath)).toEqual(before);
     }
   });
