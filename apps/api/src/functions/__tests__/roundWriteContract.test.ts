@@ -264,7 +264,7 @@ describe("round write executor behaviour (issue 277)", () => {
 
 describe("createRound responses (issue 277)", () => {
   it("unauthenticated -> 401 UNAUTHORIZED", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const res = await call("createRound", null, {
       method: "POST",
       body: {
@@ -278,7 +278,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Pilot -> 403 FORBIDDEN", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Pilot"] });
     const res = await call("createRound", user, {
       method: "POST",
@@ -293,7 +293,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("RoundsCoord with no club -> 403 FORBIDDEN with no detail", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: null });
     const res = await call("createRound", user, {
       method: "POST",
@@ -308,7 +308,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("RoundsCoord of club A posting organisingClubId B -> 403 FORBIDDEN with no detail", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const clubA = randomUUID();
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: clubA });
     const res = await call("createRound", user, {
@@ -325,7 +325,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("malformed JSON -> 500 GENERIC_500", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
     const req = makeAuthRequest(user.id, user.email, { method: "POST" });
     req.json = () => Promise.reject(new SyntaxError("Unexpected token"));
@@ -337,7 +337,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Admin posting status: \"Locked\" -> 400 INVALID_STATUS", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await call("createRound", user, {
       method: "POST",
@@ -357,7 +357,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Admin valid create -> 201 and charges createRound/standard once", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await call("createRound", user, {
       method: "POST",
@@ -409,8 +409,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 describe("createRound concurrent invocations stay isolated (issue 277)", () => {
   it("two interleaved creates each persist their OWN body, not the other's", async () => {
     // Two fixtures → two distinct existing sites (and the shared season year).
-    const fixtureA = await buildRound();
-    const fixtureB = await buildRound();
+    const fixtureA = await buildRound({ seasonYear: 2026 });
+    const fixtureB = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const bodyA = {

@@ -170,6 +170,24 @@ describe("round workflow contract — status gates (issue 278)", () => {
     expect(MATRIX.filter((cell) => cell.legal)).toHaveLength(
       ROUND_WORKFLOW_ACTIONS.reduce((n, a) => n + ROUND_WORKFLOW[a].from.length, 0),
     );
+    expect(MATRIX.filter((cell) => cell.legal)).toHaveLength(9);
+    expect(MATRIX.filter((cell) => !cell.legal)).toHaveLength(39);
+  });
+
+  it("covers the #285 illegal pair groups", () => {
+    const titles = new Set(CELLS.map(([title]) => title));
+    for (const status of ROUND_STATUSES.filter((s) => s !== "Proposed")) {
+      expect(titles.has(`confirm from ${status}`)).toBe(true);
+    }
+    for (const status of ROUND_STATUSES.filter((s) => s !== "Locked")) {
+      expect(titles.has(`unlock from ${status}`)).toBe(true);
+    }
+    for (const status of ROUND_STATUSES.filter((s) => s !== "Confirmed")) {
+      expect(titles.has(`briefComplete from ${status}`)).toBe(true);
+    }
+    for (const status of ROUND_STATUSES.filter((s) => s !== "Cancelled")) {
+      expect(titles.has(`uncancel from ${status}`)).toBe(true);
+    }
   });
 
   it.each(CELLS)(

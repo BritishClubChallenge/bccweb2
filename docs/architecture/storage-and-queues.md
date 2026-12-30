@@ -116,9 +116,11 @@ valid for non-JSON artifacts and explicitly justified lease/index operations.
   tests are built by `apps/api/src/__tests__/helpers/roundStateBuilder.ts` driving the
   real handlers — never a literal `Round` document or a direct round-blob write. Retained
   content/negative raw round writes carry a `// raw round fixture: <reason>` marker; the
-  exact low-level literal/raw exemption allowlists and the Retained raw fixtures register
-  are pinned by `apps/api/src/__tests__/roundFixtureGuard.test.ts`. A new category must
-  update the banner and this section.
+  exact low-level literal/raw exemption allowlists (including the storage-primitive
+  `lib/__tests__/recordTransaction.test.ts` round lease-ordering fixture) and the
+  Retained raw fixtures register are pinned by
+  `apps/api/src/__tests__/roundFixtureGuard.test.ts`. A new category must update the
+  banner and this section.
 
 ## Storage Queues
 

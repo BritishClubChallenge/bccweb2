@@ -39,7 +39,11 @@ const LITERAL_ROUND_ALLOWLIST = [
   "apps/api/src/lib/signTofly/__tests__/resolution.test.ts",
 ] as const;
 
-/** Low-level lib/evidence fixtures allowed to write round blobs without a marker. */
+/**
+ * Low-level lib/evidence fixtures allowed to write round blobs without a marker.
+ * `recordTransaction.test.ts` is a storage-primitive contract fixture whose round
+ * blobs exercise transaction lease ordering/compensation via variable paths.
+ */
 const RAW_WRITE_EXEMPT = [
   "apps/api/src/functions/__tests__/_evidence.task11.test.ts",
   "apps/api/src/lib/__tests__/blob.roundAndBriefLease.test.ts",
@@ -69,6 +73,7 @@ const RETAINED_RAW_ROUND_FIXTURES = [
   "apps/api/src/functions/__tests__/roundLifecycle.integration.test.ts",
   "apps/api/src/functions/__tests__/roundViewGateState.test.ts",
   "apps/api/src/functions/__tests__/roundsMutate.lock.test.ts",
+  "apps/api/src/functions/__tests__/signatures.frozenGate.test.ts",
   "apps/api/src/functions/__tests__/signatures.test.ts",
   "apps/api/src/functions/__tests__/teamsCaptain.concurrency.test.ts",
 ] as const;
@@ -128,59 +133,144 @@ interface RawRoundWrite {
   readonly line: number;
 }
 
+function importedWriteAliases(src: string): string[] {
+  const aliases = new Set<string>();
+  for (const match of src.matchAll(/\b(?:writePrivateJson|writePrivateBlob)\s+as\s+(\w+)/g)) {
+    aliases.add(match[1]);
+  }
+  return [...aliases];
+}
+
+function matchingBrace(src: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    if (src[i] === "{") depth += 1;
+    else if (src[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return src.length - 1;
+}
+
+function callArgs(src: string, openParen: number): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let current = "";
+  for (let index = openParen + 1; index < src.length; index += 1) {
+    const char = src[index];
+    if (quote !== null) {
+      current += char;
+      if (char === "\\") {
+        current += src[index + 1] ?? "";
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    else if (char === ")" || char === "]" || char === "}") {
+      if (depth === 0) {
+        args.push(current);
+        break;
+      }
+      depth -= 1;
+    }
+    if (char === "," && depth === 0) {
+      args.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  return args.map((arg) => arg.replace(/\s+/g, " ").trim());
+}
+
 function rawRoundWrites(src: string): RawRoundWrite[] {
   const stripped = stripComments(src);
   const lines = stripped.split("\n");
-  const hasLocalRoundPath = lines.some((line) =>
-    /(?:const|let)\s+path\s*=\s*`rounds\//.test(line) || /path\s*===\s*`rounds\//.test(line),
-  );
-  const hasBeforeLease = /\bbeforeLease\b/.test(stripped);
-  const hits: RawRoundWrite[] = [];
-  const callPattern = /(?<!["'`.\w])writePrivate(?:Json|Blob)\s*\(/g;
-  for (const match of stripped.matchAll(callPattern)) {
-    let index = match.index + match[0].length;
-    let depth = 0;
-    let quote: string | null = null;
-    let arg = "";
-    while (index < stripped.length) {
-      const char = stripped[index];
-      if (quote !== null) {
-        arg += char;
-        if (char === "\\") {
-          arg += stripped[index + 1] ?? "";
-          index += 2;
-          continue;
-        }
-        if (char === quote) quote = null;
-        index += 1;
-        continue;
-      }
-      if (char === '"' || char === "'" || char === "`") {
-        quote = char;
-        arg += char;
-        index += 1;
-        continue;
-      }
-      if (char === "(" || char === "[" || char === "{") depth += 1;
-      else if (char === ")" || char === "]" || char === "}") {
-        if (depth === 0) break;
-        depth -= 1;
-      }
-      if (char === "," && depth === 0) break;
-      arg += char;
-      index += 1;
+  const assignedRound = new Set<string>();
+  const assignedBrief = new Set<string>();
+  for (const line of lines) {
+    const assignment = line.match(/\b(?:const|let)\s+(\w+)\s*=\s*(.+)$/);
+    if (assignment) {
+      if (assignment[2].includes("rounds/")) assignedRound.add(assignment[1]);
+      if (assignment[2].includes("round-briefs/")) assignedBrief.add(assignment[1]);
     }
-    const firstArg = arg.replace(/\s+/g, " ").trim();
+    for (const cmp of line.matchAll(/(\w+)\s*===?\s*`[^`]*rounds\//g)) {
+      assignedRound.add(cmp[1]);
+    }
+  }
+  if (/\bpath\s*:\s*`[^`]*rounds\//.test(stripped)) assignedRound.add("seed.path");
+  const hasBeforeLease = /\bbeforeLease\b/.test(stripped);
+
+  // Function parameters that receive a rounds/ path from a call site.
+  const roundParamRanges: Array<{ start: number; end: number; names: Set<string> }> = [];
+  for (const fn of stripped.matchAll(/\bfunction\s+(\w+)\s*\(([^)]*)\)/g)) {
+    const name = fn[1];
+    const params = fn[2].split(",").map((part) => part.trim().split(/[:=]/)[0].trim()).filter(Boolean);
+    const callPattern = new RegExp(`(?<![\\w.])${name}\\s*\\(`, "g");
+    const isRoundParam = new Set<string>();
+    for (const call of stripped.matchAll(callPattern)) {
+      const before = stripped.slice(Math.max(0, call.index - 12), call.index);
+      if (/function\s+$/.test(before)) continue;
+      const args = callArgs(stripped, call.index + call[0].length - 1);
+      params.forEach((param, index) => {
+        const arg = args[index] ?? "";
+        if (
+          arg.includes("rounds/")
+          || assignedRound.has(arg)
+          || arg === "roundPath"
+          || arg === "roundBlob"
+          || arg === "seed.path"
+        ) {
+          isRoundParam.add(param);
+        }
+      });
+    }
+    if (isRoundParam.size === 0) continue;
+    const fnOpen = stripped.indexOf("{", fn.index + fn[0].length);
+    if (fnOpen < 0) continue;
+    roundParamRanges.push({
+      start: fnOpen,
+      end: matchingBrace(stripped, fnOpen),
+      names: isRoundParam,
+    });
+  }
+
+  const names = ["writePrivateJson", "writePrivateBlob", "blobJson.writePrivateJson", "blobJson.writePrivateBlob", "seed.writePrivateJson", "seed.writePrivateBlob", ...importedWriteAliases(stripped)];
+  const namePattern = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const callPattern = new RegExp(`(?<!["'\`.\\w])(?:${namePattern})\\s*\\(`, "g");
+  const hits: RawRoundWrite[] = [];
+  for (const match of stripped.matchAll(callPattern)) {
+    const openParen = match.index + match[0].length - 1;
+    const firstArg = callArgs(stripped, openParen)[0] ?? "";
+    const isRoundParam = roundParamRanges.some(
+      (range) => match.index >= range.start && match.index <= range.end && range.names.has(firstArg),
+    );
     const isRound =
       firstArg.includes("rounds/")
       || firstArg === "roundPath"
       || firstArg === "roundBlob"
       || firstArg === "seed.path"
-      || (firstArg === "path" && hasLocalRoundPath)
-      || (firstArg === "p" && hasBeforeLease);
-    if (isRound) {
+      || assignedRound.has(firstArg)
+      || (firstArg === "p" && hasBeforeLease)
+      || isRoundParam;
+    if (isRound && !assignedBrief.has(firstArg)) {
       hits.push({ line: stripped.slice(0, match.index).split("\n").length });
     }
+  }
+
+  // Direct block-blob client uploads to a rounds/ path.
+  for (const match of stripped.matchAll(/(?:getPrivateBlockBlobClient|getBlockBlobClient|getPrivateContainer\(\)\.getBlockBlobClient|getPrivateBlobClient|getBlobClient)\s*\([^)]*rounds\/[^)]*\)[^;\n]*\.(?:upload|uploadData)\s*\(/g)) {
+    hits.push({ line: stripped.slice(0, match.index).split("\n").length });
   }
   return hits;
 }

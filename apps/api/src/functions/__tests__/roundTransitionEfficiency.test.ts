@@ -257,7 +257,7 @@ describe("round writes - createRound (issue 277)", () => {
   beforeEach(() => resetAllBuckets());
 
   it("resolves the caller once", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const { res, callers } = await measureWrite(
@@ -280,7 +280,7 @@ describe("round writes - createRound (issue 277)", () => {
   });
 
   it("republishes the created round exactly once", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const { res } = await measureWrite(
@@ -308,7 +308,7 @@ describe("round writes - createRound (issue 277)", () => {
   });
 
   it("does not republish when the status validation 400s", async () => {
-    const seeded = await buildRound();
+    const seeded = await buildRound({ seasonYear: 2026 });
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const { res } = await measureWrite(

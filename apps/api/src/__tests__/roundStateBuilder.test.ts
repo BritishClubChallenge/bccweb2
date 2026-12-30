@@ -280,7 +280,7 @@ describe("roundStateBuilder — six lifecycle states", () => {
         state: "Locked",
         teams: [{ slots: [{ flight: { distance: -1 } }] }],
       }),
-    ).rejects.toThrow(/log flight: logFlight returned 400/);
+    ).rejects.toThrow(/log flight: logFlight returned 400 \{.*"code":"INVALID_BODY"/);
   });
 
   it("never writes a round blob directly", async () => {
@@ -309,6 +309,7 @@ describe("roundStateBuilder — validateRoundSpec reachability", () => {
     ["BriefComplete flight", { state: "BriefComplete", teams: [{ slots: [{ flight: { distance: 10 } }] }] }],
     ["BriefComplete signed empty", { state: "BriefComplete", teams: [{ slots: [{ empty: true, signed: true }] }] }],
     ["BriefComplete reflect without signature", { state: "BriefComplete", teams: [{ slots: [{ reflect: true }] }] }],
+    ["mixed reflect flags", { state: "BriefComplete", teams: [{ slots: [{ signed: true }, { signed: true, reflect: false }] }] }],
     ["Locked unsigned Filled", { state: "Locked", teams: [{ slots: [{ signed: false }] }] }],
     ["Locked unsnapshotted", { state: "Locked", teams: [{ slots: [{ unsnapshotted: true }] }] }],
     ["Complete unaccounted Filled", { state: "Complete", teams: [{ slots: [{ accountedFor: false }] }] }],
@@ -328,7 +329,7 @@ describe("roundStateBuilder — validateRoundSpec reachability", () => {
   });
 
   it("rejects an impossible spec before creating its season", async () => {
-    const seasonYear = 4876;
+    const seasonYear = 9999;
     await expect(
       buildRound({
         state: "BriefComplete",

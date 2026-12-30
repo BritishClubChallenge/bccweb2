@@ -99,6 +99,12 @@ describe("R6 — reflectRoundSignToFly re-checks status + frozen version under t
     const ctx = await seedSignableRound({ status: "Locked" });
     await seedBrief(ctx.roundId, 1, { frozen: true });
     await writeSignature(makeSig(ctx, 1));
+    const roundPath = `rounds/${ctx.roundId}.json`;
+    const locked = await readPrivateJson<Round>(roundPath);
+    if (!locked) throw new Error(`Round ${ctx.roundId} missing`);
+    locked.teams[0].pilots[0].signToFly = false;
+    // raw round fixture: reset derived signToFly flag to prove reflect's status guard
+    await writePrivateJson(roundPath, locked);
 
     await reflectRoundSignToFly(ctx.roundId);
 
@@ -123,24 +129,6 @@ async function seedSignableRound(
 ): Promise<SignContext> {
   await ensureSignToFlyWording();
   const status = overrides.status ?? "BriefComplete";
-  if (status === "Locked") {
-    const built = await buildRound({
-      state: "Locked",
-      organisingClubName: "Test Club",
-      siteName: "Milk Hill",
-      teams: [{ teamName: "A", clubName: "Test Club", slots: [{ empty: true }] }],
-    });
-    await getPrivateContainer()
-      .getBlobClient(`round-briefs/${built.id}.json`)
-      .deleteIfExists();
-    return {
-      roundId: built.id,
-      teamId: built.round.teams[0].id,
-      pilotId: randomUUID(),
-      userId: randomUUID(),
-      email: "unused@example.com",
-    };
-  }
   const built = await buildRound({
     state: status,
     organisingClubName: "Test Club",

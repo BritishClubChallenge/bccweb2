@@ -129,6 +129,7 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
     reject(`Unknown target round state: ${String(state)}`);
   }
 
+  const signedReflectFlags: boolean[] = [];
   for (const [teamIndex, team] of (spec.teams ?? []).entries()) {
     const teamLabel = team.teamName ?? `team ${teamIndex + 1}`;
     if (team.captainPilot !== undefined && team.captainPlace !== undefined) {
@@ -164,6 +165,9 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
       if (slot.reflect !== undefined && !effectiveSigned) {
         reject(`${label}: reflect requires a signed slot`);
       }
+      if (effectiveSigned) {
+        signedReflectFlags.push(slot.reflect !== false);
+      }
 
       if (slot.accountedFor === true && (state === "Proposed" || state === "Confirmed" || state === "BriefComplete" || state === "Cancelled")) {
         reject(`${label}: a ${state} round cannot have an accounted-for slot`);
@@ -194,6 +198,10 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
         reject(`${teamLabel}: captainPlace ${place} identifies an Empty slot`);
       }
     }
+  }
+
+  if (signedReflectFlags.includes(true) && signedReflectFlags.includes(false)) {
+    reject("Cannot mix reflect:false and reflected signed slots in one round");
   }
 }
 

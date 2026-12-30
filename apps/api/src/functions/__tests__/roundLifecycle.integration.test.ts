@@ -258,12 +258,17 @@ describe("round lifecycle integration", () => {
   });
 
   it("completeRound returns 409 PILOTS_NOT_ACCOUNTED_FOR before reading config when a Filled slot is unswept", async () => {
-    const ctx = await seedLockedScorableRound();
+    const built = await buildRound({
+      state: "Locked",
+      organisingClubName: "Test Club",
+      siteName: "Milk Hill",
+      siteParkingW3W: "filled.count.soap",
+      siteBriefingW3W: "brief.count.soap",
+      siteTakeOffW3W: "takeoff.count.soap",
+      teams: [{ teamName: "Alpha", clubName: "Test Club", slots: [{}] }],
+    });
+    const ctx = lifecycleContextFromBuilt(built);
     const path = `rounds/${ctx.roundId}.json`;
-    const locked = (await readPrivateJson<Round>(path))!;
-    locked.teams[0].pilots[0].accountedFor = false;
-    // raw round fixture: unswept accounted-for slot to prove the gate precedes config reads
-    await writePrivateJson(path, locked);
     // Config reads fail — so a 500 here would mean the gate ran too late.
     blobJsonHook.configReadError = Object.assign(new Error("transient config read failure"), {
       statusCode: 503,
