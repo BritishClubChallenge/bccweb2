@@ -3,8 +3,9 @@
 /**
  * The round record (issue #282, expand step): the single owner of the round
  * and brief blob paths, of which blob lease primitive each operation takes, of
- * the brief rollback and its telemetry, and of per-operation missing-round
- * semantics. #283 migrated the remaining round readers and writers onto it; the
+ * the brief-rollback declaration and its reconcile properties, and of
+ * per-operation missing-round semantics. #283 migrated the remaining round
+ * readers and writers onto it; the
  * paths live in the `roundPaths.ts` leaf so `blob.ts` and `puretrackStatus.ts`
  * can share them without a cycle.
  *
@@ -41,14 +42,13 @@
 
 import type { Round, RoundBrief } from "@bccweb/types";
 import { BriefSchema, RoundSchema } from "@bccweb/schemas";
-import { getPrivateBlobClient, getPrivateBlockBlobClient, readBlob, withPrivateLease, withPrivateLeaseRenewing, withPrivateLeaseRetry } from "./blob.js";
+import { getPrivateBlobClient, readBlob, withPrivateLease, withPrivateLeaseRenewing, withPrivateLeaseRetry } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
 import { HttpError, isNotFound } from "./http.js";
 import { mutatePureTrackEchoes } from "./puretrackStatus.js";
 import { withRoundAndBriefLease } from "./recordTransaction.js";
 import { readBriefForLease } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
-import { getTelemetryClient } from "./telemetry.js";
 
 /**
  * A missing round blob — a lease acquisition or read that failed with a
@@ -261,11 +261,11 @@ export async function mutateRoundWithBrief<T>(
   const path = roundPath(id);
   const bPath = briefPath(id);
   try {
-    return await withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
+    return await withRoundAndBriefLease(id, async (_roundLeaseId, _briefLeaseId, tx) => {
       const { round, brief } = await readRoundAndBrief(id, path, steps.beforeBrief);
       const result = await steps.mutate({ round, brief });
-      await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
-      await writePrivateJson(path, RoundSchema, round, roundLeaseId);
+      await tx.write(bPath, (leaseId) => writePrivateJson(bPath, BriefSchema, brief, leaseId));
+      await tx.write(path, (leaseId) => writePrivateJson(path, RoundSchema, round, leaseId));
       return { round, result };
     });
   } catch (err: unknown) {
@@ -274,11 +274,12 @@ export async function mutateRoundWithBrief<T>(
 }
 
 /**
- * Round-and-brief mutation with a byte-exact brief restore: if the round write
- * fails after the brief was written, the brief's captured raw bytes are put
- * back under its lease, and a failed restore emits the reconcile event with
- * `operation`. NO missing-round translation: every error propagates as the
- * identical object (the lock runner maps it to its persist-failure answer).
+ * Round-and-brief mutation with a byte-exact brief restore: the transaction
+ * primitive snapshots the brief's raw bytes before the first write and, if the
+ * round write fails after the brief was written, puts them back under the brief
+ * lease; a failed restore emits the reconcile event with `operation`. NO
+ * missing-round translation: every error propagates as the identical object
+ * (the lock runner maps it to its persist-failure answer).
  */
 export function mutateRoundWithBriefOrRestore<T>(
   id: string,
@@ -287,35 +288,23 @@ export function mutateRoundWithBriefOrRestore<T>(
 ): Promise<RoundMutation<T>> {
   const path = roundPath(id);
   const bPath = briefPath(id);
-  return withRoundAndBriefLease(id, async (roundLeaseId, briefLeaseId) => {
-    const { round, brief } = await readRoundAndBrief(id, path, steps.beforeBrief);
-    const briefClient = getPrivateBlockBlobClient(bPath);
-    const originalBriefBytes = await briefClient.downloadToBuffer();
-    const result = await steps.mutate({ round, brief });
-    await writePrivateJson(bPath, BriefSchema, brief, briefLeaseId);
-    try {
-      await writePrivateJson(path, RoundSchema, round, roundLeaseId);
-    } catch (roundWriteError: unknown) {
-      await briefClient
-        .upload(originalBriefBytes, originalBriefBytes.length, {
-          blobHTTPHeaders: { blobContentType: "application/json" },
-          conditions: { leaseId: briefLeaseId },
-        })
-        .catch((rollbackError: unknown) => {
-          getTelemetryClient()?.trackEvent({
-            name: "puretrack.crossBlobReconcileRequired",
-            properties: {
-              roundId: id,
-              operation,
-              roundWriteError: roundWriteError instanceof Error ? roundWriteError.name : "unknown",
-              rollbackError: rollbackError instanceof Error ? rollbackError.name : "unknown",
-            },
-          });
-        });
-      throw roundWriteError;
+  return withRoundAndBriefLease(
+    id,
+    async (_roundLeaseId, _briefLeaseId, tx) => {
+      const { round, brief } = await readRoundAndBrief(id, path, steps.beforeBrief);
+      const result = await steps.mutate({ round, brief });
+      await tx.write(bPath, (leaseId) => writePrivateJson(bPath, BriefSchema, brief, leaseId));
+      await tx.write(path, (leaseId) => writePrivateJson(path, RoundSchema, round, leaseId));
+      return { round, result };
+    },
+    {
+      compensableBrief: true,
+      reconcile: {
+        event: "puretrack.crossBlobReconcileRequired",
+        properties: { roundId: id, operation },
+      },
     }
-    return { round, result };
-  });
+  );
 }
 
 /**
