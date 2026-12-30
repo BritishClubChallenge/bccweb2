@@ -145,6 +145,12 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
     }
 
     const slots = team.slots ?? [];
+    const maxPilotsInTeam = spec.config?.maxPilotsInTeam;
+    if (maxPilotsInTeam !== undefined && slots.length > maxPilotsInTeam) {
+      reject(
+        `${teamLabel}: ${slots.length} slots exceed configured maxPilotsInTeam ${maxPilotsInTeam}`,
+      );
+    }
     for (const [slotIndex, slot] of slots.entries()) {
       const label = `${teamLabel} place ${slotIndex + 1}`;
       if (slot.empty === true) {

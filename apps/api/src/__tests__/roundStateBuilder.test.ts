@@ -326,6 +326,10 @@ describe("roundStateBuilder — validateRoundSpec reachability", () => {
     ["captainPlace out of range", { state: "Proposed", teams: [{ slots: [{}], captainPlace: 2 }] }],
     ["more teams than maxTeams", { state: "Proposed", maxTeams: 1, teams: [{ slots: [] }, { slots: [] }] }],
     [
+      "more slots than configured maxPilotsInTeam",
+      { state: "Proposed", config: { maxPilotsInTeam: 1 }, teams: [{ slots: [{}, {}] }] },
+    ],
+    [
       "duplicate explicit pilot",
       {
         state: "Proposed",
