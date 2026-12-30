@@ -3,7 +3,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { randomUUID } from "crypto";
 import type { Round } from "@bccweb/types";
-import { createPureTrackGroups } from "../puretrack.js";
+import { createPureTrackGroups } from "../puretrackGroups.js";
 
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);

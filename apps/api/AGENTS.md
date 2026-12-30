@@ -39,7 +39,9 @@ Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob` (facade),
 implementations), `queueStoreMemory` (test-only queue producer sink), `blobJson`, `blobPath`,
 `auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
 `rateLimit`, `recompute`, `recordTransaction`, `roundGates`, `roundBrief`, `roundRecord`,
-`roundPaths`, `roundTransitions`, `puretrack`, `teamCaptain`, `briefPdf`, `queue`,
+`roundPaths`, `roundTransitions`, `puretrackApi`, `puretrackGroups`, `puretrackNames`,
+`puretrackPilots`, `puretrackStatus`, `puretrackGuard`, `puretrackRecord`, `teamCaptain`,
+`briefPdf`, `queue`,
 `telemetry` + `telemetryRedactor`, `signTofly/*`.
 
 Round blob access is owned by `lib/roundRecord.ts` with its path leaf `lib/roundPaths.ts`:
@@ -55,7 +57,7 @@ zero round-path literal owners and zero literal prefix listings, the private rou
 `functions/puretrack.ts`, `functions/roundsMutate.ts`, `lib/briefPdf.ts`,
 `lib/puretrackStatus.ts`, `lib/recordTransaction.ts`, `lib/roundBrief.ts`) —
 `lib/puretrackStatus.ts` still leases and reads/writes the round itself through the leaf's
-paths for its status commits — and the single brief-blob reader (`lib/roundBrief.ts`).
+paths for its attempt operations — and the single brief-blob reader (`lib/roundBrief.ts`).
 Multi-record mutations (the round+brief pair and the admin create-pilot endpoint) lease,
 seed, compensate and translate lease conflicts through `lib/recordTransaction.ts`. #283 unified missing-round handling at the migrated
 seams to `404 NOT_FOUND` (`"Round not found"`), produced by the record; read sites detect

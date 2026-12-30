@@ -59,7 +59,8 @@ don't re-read the source.
   every segment with the same predicate when they build the path, so an unsafe id is
   rejected at build time with the same `400 INVALID_BLOB_PATH`. Every
   `round-briefs/` literal in the API is built in that leaf.
-  The eight documented raw-container seams — `puretrack.ts`, `puretrackGroups.ts`,
+  The eight documented raw-container seams — `functions/puretrack.ts`,
+  `functions/puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
   listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
   interpolates user input into a path. None of them may acquire a round path: the round
@@ -309,8 +310,9 @@ don't re-read the source.
   is still a tracked follow-up for `recordTransaction.ts`), and `functions/puretrack.ts`
   lists with `roundsPrefix()` (its per-round reads and the scan itself still use the raw
   container client — a tracked follow-up). `lib/puretrackStatus.ts` remains the justified
-  residual: `setPureTrackStatus`/`commitPureTrackReady` still lease and read/write the
-  round themselves through the leaf's paths, while `mutatePureTrackEchoes` runs through
+  residual: its five named PureTrack attempt operations and `commitPureTrackReady` still
+  lease and read/write the round themselves through the leaf's paths, while
+  `mutatePureTrackEchoes` runs through
   `withRoundAndBriefLease` (with `ensureBrief`/`compensableBrief`/`reconcile`) and writes
   via `tx.write`.
 - `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json`, `briefPath(id)`
@@ -427,6 +429,34 @@ don't re-read the source.
   never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
   raw-container round access, which is why rows (d) and (e) pin the leaf's importers
   and its prefix consumer.
+
+## puretrackStatus.ts — named PureTrack attempt operations
+
+- Exports five named attempt operations over one private
+  `withPrivateLease(roundPath(roundId))` read-modify-write core
+  (`getPrivateBlobClient` → `readJson` → `writePrivateJson`):
+  `requestPureTrackAttempt` (a `Locked`/`Complete` round; rejects an active
+  `pending`/`processing` attempt unless older than `PURETRACK_STALE_GUARD_MS`, writes a
+  fresh `pending` attempt dropping old `ownerToken`/`error`), `claimPureTrackAttempt`
+  (`pending`/`processing` → `processing`, sets `ownerToken`, clears `error`),
+  `markPureTrackReady` (`processing` → `ready` on matching `attemptId` + `ownerToken`,
+  clears `error`), `requeuePureTrackAttempt` (`processing` → `pending` on matching
+  `attemptId` + `ownerToken`, clears `error`), and `markPureTrackFailed`
+  (`pending`/`processing` → `failed` on matching `attemptId` plus matching `ownerToken`
+  when supplied; sanitises the error to ≤200 chars matching `^[A-Za-z0-9_-]+$` else
+  `PureTrack group operation failed`). Callers pass only the operation's data (attempt
+  id, owner token, error) — fixed preconditions live inside each operation; there is no
+  options bag, from-status or expect-attempt parameter. Each returns
+  `{ updated: boolean; previousStatus?: PureTrackStatus }` and writes nothing on a
+  rejected precondition.
+- `commitPureTrackReady`, `mutatePureTrackEchoes` and `clearPureTrackEchoes` are
+  unchanged: `commitPureTrackReady` commits the result and clears echoes after a
+  matching attempt+owner+`processing` CAS; `mutatePureTrackEchoes` runs through
+  `withRoundAndBriefLease`.
+- The PureTrack re-export barrel and the options-bag types module are deleted: import
+  the owning `puretrack*` module directly (`puretrackApi.ts`, `puretrackGroups.ts`,
+  `puretrackNames.ts`, `puretrackPilots.ts`, `puretrackStatus.ts`,
+  `puretrackGuard.ts`, `puretrackRecord.ts`).
 
 ## roundTransitions.ts — the round write table and executor
 

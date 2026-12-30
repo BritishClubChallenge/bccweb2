@@ -7,7 +7,12 @@ import {
   acquirePureTrackMutationGuard,
   releasePureTrackGuard,
 } from "../puretrackGuard.js";
-import { commitPureTrackReady, setPureTrackStatus } from "../puretrackStatus.js";
+import {
+  claimPureTrackAttempt,
+  commitPureTrackReady,
+  markPureTrackFailed,
+  requeuePureTrackAttempt,
+} from "../puretrackStatus.js";
 import {
   briefFixture,
   bytes,
@@ -28,10 +33,9 @@ test("rejects a former owner's commit and retry status writes after takeover", a
   await seed(round, briefFixture(round));
   const former = await acquirePureTrackMutationGuard("global", "attempt-A");
   if (former === null) throw new Error("initial guard acquisition unexpectedly contended");
-  await setPureTrackStatus(round.id, "processing", {
-    expectAttemptId: "attempt-A",
-    fromStatuses: ["pending"],
-    newOwnerToken: former.ownerToken,
+  await claimPureTrackAttempt(round.id, {
+    attemptId: "attempt-A",
+    ownerToken: former.ownerToken,
   });
   const guardProperties = await getPrivateContainer()
     .getBlobClient("puretrack-jobs/active/global.json")
@@ -42,24 +46,22 @@ test("rejects a former owner's commit and retry status writes after takeover", a
   vi.setSystemTime(modifiedAt + 12 * 60 * 1000);
   const current = await acquirePureTrackMutationGuard("global", "attempt-A");
   if (current === null) throw new Error("stale guard takeover unexpectedly contended");
-  await setPureTrackStatus(round.id, "processing", {
-    expectAttemptId: "attempt-A",
-    fromStatuses: ["processing"],
-    newOwnerToken: current.ownerToken,
+  await claimPureTrackAttempt(round.id, {
+    attemptId: "attempt-A",
+    ownerToken: current.ownerToken,
   });
   const roundPath = `rounds/${round.id}.json`;
   const beforeFormerWrites = await bytes(roundPath);
 
   // When
-  const stalePending = await setPureTrackStatus(round.id, "pending", {
-    expectAttemptId: "attempt-A",
-    expectOwnerToken: former.ownerToken,
-    fromStatuses: ["processing"],
+  const stalePending = await requeuePureTrackAttempt(round.id, {
+    attemptId: "attempt-A",
+    ownerToken: former.ownerToken,
   });
-  const staleFailed = await setPureTrackStatus(round.id, "failed", {
-    expectAttemptId: "attempt-A",
-    expectOwnerToken: former.ownerToken,
-    fromStatuses: ["processing"],
+  const staleFailed = await markPureTrackFailed(round.id, {
+    attemptId: "attempt-A",
+    error: "worker_failed",
+    ownerToken: former.ownerToken,
   });
   const staleCommit = await commitPureTrackReady(
     round.id,

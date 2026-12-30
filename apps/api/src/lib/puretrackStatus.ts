@@ -4,14 +4,15 @@ import type {
   PureTrackStatus,
   Round,
   RoundBrief,
+  RoundStatus,
 } from "@bccweb/types";
 import { RoundSchema } from "@bccweb/schemas";
 
 import { getPrivateBlobClient, withPrivateLease } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
-import type { PureTrackRoundResult } from "./puretrack.js";
+import { PURETRACK_STALE_GUARD_MS } from "./puretrackGuard.js";
+import type { PureTrackRoundResult } from "./puretrackGroups.js";
 import { withRoundAndBriefLease } from "./recordTransaction.js";
-import type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
 import {
   ensureBriefPlaceholder,
   readBriefForLease,
@@ -19,11 +20,13 @@ import {
 } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
 
-export type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
-
 const MAX_PURETRACK_ERROR_LENGTH = 200;
 const REDACTED_ERROR_TEXT = "PureTrack group operation failed";
 const SAFE_PURETRACK_ERROR_CODE = /^[A-Za-z0-9_-]+$/;
+const ATTEMPT_ROUND_STATUSES: readonly RoundStatus[] = ["Locked", "Complete"];
+const ACTIVE_ATTEMPT_STATUSES: readonly PureTrackStatus[] = ["pending", "processing"];
+
+type PureTrackAttempt = NonNullable<Round["pureTrack"]>;
 
 export interface PureTrackEchoMutationContext {
   readonly round: Round;
@@ -34,10 +37,9 @@ export type PureTrackEchoMutation = (
   context: PureTrackEchoMutationContext,
 ) => boolean | Promise<boolean>;
 
-export async function setPureTrackStatus(
+async function updatePureTrackAttempt(
   roundId: string,
-  status: PureTrackStatus,
-  opts: SetPureTrackStatusOptions = {},
+  decide: (round: Round) => PureTrackAttempt | undefined,
 ): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
   const path = roundPath(roundId);
 
@@ -48,67 +50,104 @@ export async function setPureTrackStatus(
       path,
     );
     const previousStatus = round.pureTrack?.status;
+    const next = decide(round);
+    if (next === undefined) return statusResult(false, previousStatus);
 
-    if (opts.newAttemptId !== undefined) {
-      if (
-        opts.requireRoundStatuses !== undefined &&
-        !opts.requireRoundStatuses.includes(round.status)
-      ) {
-        return statusResult(false, previousStatus);
-      }
-      if (
-        previousStatus !== undefined &&
-        opts.rejectStatuses?.includes(previousStatus) === true &&
-        !isStalePureTrackAttempt(round.pureTrack?.updatedAt, opts.supersedeRejectedAfterMs)
-      ) {
-        return statusResult(false, previousStatus);
-      }
-
-      round.pureTrack = {
-        attemptId: opts.newAttemptId,
-        status,
-        updatedAt: new Date().toISOString(),
-        ...(opts.requestedBy === undefined ? {} : { requestedBy: opts.requestedBy }),
-      };
-      await writePrivateJson(path, RoundSchema, round, leaseId);
-      return statusResult(true, previousStatus);
-    }
-
-    if (
-      opts.expectAttemptId !== undefined &&
-      opts.expectAttemptId !== round.pureTrack?.attemptId
-    ) {
-      return statusResult(false, previousStatus);
-    }
-    if (
-      opts.expectOwnerToken !== undefined &&
-      opts.expectOwnerToken !== round.pureTrack?.ownerToken
-    ) {
-      return statusResult(false, previousStatus);
-    }
-    if (
-      opts.fromStatuses !== undefined &&
-      (previousStatus === undefined || !opts.fromStatuses.includes(previousStatus))
-    ) {
-      return statusResult(false, previousStatus);
-    }
-
-    round.pureTrack = {
-      ...round.pureTrack,
-      status,
-      updatedAt: new Date().toISOString(),
-    };
-    if (opts.newOwnerToken !== undefined) {
-      round.pureTrack.ownerToken = opts.newOwnerToken;
-    }
-    const pureTrackError = sanitizePureTrackError(opts.error);
-    if (pureTrackError === undefined) {
-      delete round.pureTrack.error;
-    } else {
-      round.pureTrack.error = pureTrackError;
-    }
+    round.pureTrack = { ...next, updatedAt: new Date().toISOString() };
     await writePrivateJson(path, RoundSchema, round, leaseId);
     return statusResult(true, previousStatus);
+  });
+}
+
+export async function requestPureTrackAttempt(
+  roundId: string,
+  params: { readonly attemptId: string; readonly requestedBy?: string },
+): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
+  return updatePureTrackAttempt(roundId, (round) => {
+    if (!ATTEMPT_ROUND_STATUSES.includes(round.status)) return undefined;
+    const previous = round.pureTrack;
+    if (
+      previous !== undefined &&
+      previous.status !== undefined &&
+      ACTIVE_ATTEMPT_STATUSES.includes(previous.status) &&
+      !isStalePureTrackAttempt(previous.updatedAt)
+    ) {
+      return undefined;
+    }
+    return {
+      attemptId: params.attemptId,
+      status: "pending",
+      ...(params.requestedBy === undefined ? {} : { requestedBy: params.requestedBy }),
+    };
+  });
+}
+
+export async function claimPureTrackAttempt(
+  roundId: string,
+  params: { readonly attemptId: string; readonly ownerToken: string },
+): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
+  return updatePureTrackAttempt(roundId, (round) => {
+    const current = round.pureTrack;
+    if (current === undefined || current.attemptId !== params.attemptId) return undefined;
+    if (current.status === undefined || !ACTIVE_ATTEMPT_STATUSES.includes(current.status)) {
+      return undefined;
+    }
+    const next: PureTrackAttempt = {
+      ...current,
+      status: "processing",
+      ownerToken: params.ownerToken,
+    };
+    delete next.error;
+    return next;
+  });
+}
+
+export async function markPureTrackReady(
+  roundId: string,
+  params: { readonly attemptId: string; readonly ownerToken: string },
+): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
+  return updatePureTrackAttempt(roundId, (round) => {
+    const current = round.pureTrack;
+    if (current === undefined || current.attemptId !== params.attemptId) return undefined;
+    if (current.ownerToken !== params.ownerToken) return undefined;
+    if (current.status !== "processing") return undefined;
+    const next: PureTrackAttempt = { ...current, status: "ready" };
+    delete next.error;
+    return next;
+  });
+}
+
+export async function requeuePureTrackAttempt(
+  roundId: string,
+  params: { readonly attemptId: string; readonly ownerToken: string },
+): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
+  return updatePureTrackAttempt(roundId, (round) => {
+    const current = round.pureTrack;
+    if (current === undefined || current.attemptId !== params.attemptId) return undefined;
+    if (current.ownerToken !== params.ownerToken) return undefined;
+    if (current.status !== "processing") return undefined;
+    const next: PureTrackAttempt = { ...current, status: "pending" };
+    delete next.error;
+    return next;
+  });
+}
+
+export async function markPureTrackFailed(
+  roundId: string,
+  params: { readonly attemptId: string; readonly error: string; readonly ownerToken?: string },
+): Promise<{ updated: boolean; previousStatus?: PureTrackStatus }> {
+  return updatePureTrackAttempt(roundId, (round) => {
+    const current = round.pureTrack;
+    if (current === undefined || current.attemptId !== params.attemptId) return undefined;
+    if (current.status === undefined || !ACTIVE_ATTEMPT_STATUSES.includes(current.status)) {
+      return undefined;
+    }
+    if (params.ownerToken !== undefined && current.ownerToken !== params.ownerToken) {
+      return undefined;
+    }
+    const next: PureTrackAttempt = { ...current, status: "failed" };
+    next.error = sanitizePureTrackError(params.error);
+    return next;
   });
 }
 
@@ -225,17 +264,13 @@ function statusResult(
   return previousStatus === undefined ? { updated } : { updated, previousStatus };
 }
 
-function isStalePureTrackAttempt(
-  updatedAt: string | undefined,
-  staleAfterMs: number | undefined,
-): boolean {
-  if (updatedAt === undefined || staleAfterMs === undefined) return false;
+function isStalePureTrackAttempt(updatedAt: string | undefined): boolean {
+  if (updatedAt === undefined) return false;
   const updatedAtMs = Date.parse(updatedAt);
-  return Number.isFinite(updatedAtMs) && Date.now() - updatedAtMs > staleAfterMs;
+  return Number.isFinite(updatedAtMs) && Date.now() - updatedAtMs > PURETRACK_STALE_GUARD_MS;
 }
 
-function sanitizePureTrackError(error: string | undefined): string | undefined {
-  if (error === undefined) return undefined;
+function sanitizePureTrackError(error: string): string {
   if (
     error.length <= MAX_PURETRACK_ERROR_LENGTH &&
     SAFE_PURETRACK_ERROR_CODE.test(error)

@@ -7,9 +7,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { writePrivateBlob } from "../blob.js";
 import * as blobJson from "../blobJson.js";
 import {
+  claimPureTrackAttempt,
   commitPureTrackReady,
+  markPureTrackFailed,
+  markPureTrackReady,
   mutatePureTrackEchoes,
-  setPureTrackStatus,
+  requestPureTrackAttempt,
+  requeuePureTrackAttempt,
 } from "../puretrackStatus.js";
 import { renderBriefPdfHtml } from "../pdf.js";
 import {
@@ -245,14 +249,11 @@ describe("PureTrack status and echo commits", () => {
     const round = roundFixture();
     await seed(round, briefFixture(round));
 
-    const active = await setPureTrackStatus(round.id, "pending", {
-      newAttemptId: "attempt-B",
-      requireRoundStatuses: ["Locked", "Complete"],
-      rejectStatuses: ["pending", "processing"],
+    const active = await requestPureTrackAttempt(round.id, {
+      attemptId: "attempt-B",
     });
-    const stale = await setPureTrackStatus(round.id, "failed", {
-      expectAttemptId: "attempt-B",
-      fromStatuses: ["pending"],
+    const stale = await markPureTrackFailed(round.id, {
+      attemptId: "attempt-B",
       error: "worker_failed",
     });
 
@@ -265,15 +266,12 @@ describe("PureTrack status and echo commits", () => {
     round.pureTrack = { status: "ready", attemptId: "attempt-A", updatedAt: "before" };
     await seed(round, briefFixture(round));
 
-    const started = await setPureTrackStatus(round.id, "pending", {
-      newAttemptId: "attempt-B",
+    const started = await requestPureTrackAttempt(round.id, {
+      attemptId: "attempt-B",
       requestedBy: "user-B",
-      requireRoundStatuses: ["Locked", "Complete"],
-      rejectStatuses: ["pending", "processing"],
     });
-    const failed = await setPureTrackStatus(round.id, "failed", {
-      expectAttemptId: "attempt-B",
-      fromStatuses: ["pending"],
+    const failed = await markPureTrackFailed(round.id, {
+      attemptId: "attempt-B",
       error: "email matt@example.test",
     });
 
@@ -285,5 +283,326 @@ describe("PureTrack status and echo commits", () => {
       requestedBy: "user-B",
       error: "PureTrack group operation failed",
     });
+  });
+});
+
+describe("PureTrack attempt operations", () => {
+  test("requestPureTrackAttempt rejects rounds that are not Locked or Complete", async () => {
+    for (const status of ["Proposed", "Confirmed", "BriefComplete", "Cancelled"] as const) {
+      const round = roundFixture();
+      round.status = status;
+      // Terminal previous attempt so only the round-status guard can reject.
+      round.pureTrack = { ...round.pureTrack, status: "ready" };
+      await seedRound(round);
+      const roundPath = `rounds/${round.id}.json`;
+      const before = await bytes(roundPath);
+
+      const result = await requestPureTrackAttempt(round.id, { attemptId: "attempt-B" });
+
+      expect(result).toEqual({ updated: false, previousStatus: "ready" });
+      expect(await bytes(roundPath)).toEqual(before);
+    }
+  });
+
+  test.each(["Locked", "Complete"] as const)(
+    "requestPureTrackAttempt accepts a %s round with no active attempt",
+    async (status) => {
+      const round = roundFixture();
+      round.status = status;
+      round.pureTrack = { attemptId: "attempt-A", status: "ready", ownerToken: "owner-A", error: "old_error" };
+      await seedRound(round);
+
+      const result = await requestPureTrackAttempt(round.id, { attemptId: "attempt-B" });
+
+      expect(result).toEqual({ updated: true, previousStatus: "ready" });
+      const updated = (await readRound(round.id)).pureTrack;
+      expect(updated).toMatchObject({ attemptId: "attempt-B", status: "pending" });
+      expect(updated).not.toHaveProperty("requestedBy");
+      expect(updated).not.toHaveProperty("ownerToken");
+      expect(updated).not.toHaveProperty("error");
+      expect(updated?.updatedAt).not.toBe("before");
+    },
+  );
+
+  test("requestPureTrackAttempt supersedes a stale active attempt and drops old fields", async () => {
+    const round = roundFixture();
+    round.pureTrack = {
+      attemptId: "attempt-A",
+      status: "processing",
+      ownerToken: "owner-A",
+      error: "old_error",
+      requestedBy: "user-A",
+      updatedAt: new Date(Date.now() - 13 * 60 * 1000).toISOString(),
+    };
+    await seedRound(round);
+
+    const result = await requestPureTrackAttempt(round.id, {
+      attemptId: "attempt-B",
+      requestedBy: "user-B",
+    });
+
+    expect(result).toEqual({ updated: true, previousStatus: "processing" });
+    const updated = (await readRound(round.id)).pureTrack;
+    expect(updated).toMatchObject({
+      attemptId: "attempt-B",
+      status: "pending",
+      requestedBy: "user-B",
+    });
+    expect(updated).not.toHaveProperty("ownerToken");
+    expect(updated).not.toHaveProperty("error");
+  });
+
+  test("requestPureTrackAttempt rejects a fresh active attempt and an invalid updatedAt", async () => {
+    const fresh = roundFixture();
+    fresh.pureTrack = {
+      ...fresh.pureTrack,
+      updatedAt: new Date(Date.now() - 60 * 1000).toISOString(),
+    };
+    await seedRound(fresh);
+    const freshPath = `rounds/${fresh.id}.json`;
+    const beforeFresh = await bytes(freshPath);
+    expect(await requestPureTrackAttempt(fresh.id, { attemptId: "attempt-B" }))
+      .toEqual({ updated: false, previousStatus: "processing" });
+    expect(await bytes(freshPath)).toEqual(beforeFresh);
+
+    const invalid = roundFixture();
+    invalid.pureTrack = { ...invalid.pureTrack, updatedAt: "not-a-timestamp" };
+    await seedRound(invalid);
+    const invalidPath = `rounds/${invalid.id}.json`;
+    const beforeInvalid = await bytes(invalidPath);
+    expect(await requestPureTrackAttempt(invalid.id, { attemptId: "attempt-B" }))
+      .toEqual({ updated: false, previousStatus: "processing" });
+    expect(await bytes(invalidPath)).toEqual(beforeInvalid);
+  });
+
+  test("claimPureTrackAttempt rejects a wrong attempt and ready/failed/absent status", async () => {
+    for (const status of ["ready", "failed"] as const) {
+      const round = roundFixture();
+      round.pureTrack = { ...round.pureTrack, status };
+      await seedRound(round);
+      const roundPath = `rounds/${round.id}.json`;
+      const before = await bytes(roundPath);
+
+      const result = await claimPureTrackAttempt(round.id, {
+        attemptId: "attempt-A",
+        ownerToken: "owner-B",
+      });
+
+      expect(result).toEqual({ updated: false, previousStatus: status });
+      expect(await bytes(roundPath)).toEqual(before);
+    }
+
+    const absent = roundFixture();
+    delete absent.pureTrack;
+    await seedRound(absent);
+    expect(await claimPureTrackAttempt(absent.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-B",
+    })).toEqual({ updated: false });
+
+    const wrongAttempt = roundFixture();
+    await seedRound(wrongAttempt);
+    const wrongPath = `rounds/${wrongAttempt.id}.json`;
+    const beforeWrong = await bytes(wrongPath);
+    expect(await claimPureTrackAttempt(wrongAttempt.id, {
+      attemptId: "attempt-B",
+      ownerToken: "owner-B",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+    expect(await bytes(wrongPath)).toEqual(beforeWrong);
+  });
+
+  test.each(["pending", "processing"] as const)(
+    "claimPureTrackAttempt accepts a %s attempt, sets the owner and clears the error",
+    async (status) => {
+      const round = roundFixture();
+      round.pureTrack = {
+        attemptId: "attempt-A",
+        status,
+        requestedBy: "user-A",
+        error: "old_error",
+      };
+      await seedRound(round);
+
+      const result = await claimPureTrackAttempt(round.id, {
+        attemptId: "attempt-A",
+        ownerToken: "owner-B",
+      });
+
+      expect(result).toEqual({ updated: true, previousStatus: status });
+      const updated = (await readRound(round.id)).pureTrack;
+      expect(updated).toMatchObject({
+        attemptId: "attempt-A",
+        status: "processing",
+        ownerToken: "owner-B",
+        requestedBy: "user-A",
+      });
+      expect(updated).not.toHaveProperty("error");
+    },
+  );
+
+  test("markPureTrackReady rejects pending, wrong attempt, and wrong or missing owner", async () => {
+    const pending = roundFixture();
+    pending.pureTrack = { ...pending.pureTrack, status: "pending", ownerToken: "owner-A" };
+    await seedRound(pending);
+    const pendingPath = `rounds/${pending.id}.json`;
+    const beforePending = await bytes(pendingPath);
+    expect(await markPureTrackReady(pending.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-A",
+    })).toEqual({ updated: false, previousStatus: "pending" });
+    expect(await bytes(pendingPath)).toEqual(beforePending);
+
+    for (const params of [
+      { attemptId: "attempt-B", ownerToken: "owner-A" },
+      { attemptId: "attempt-A", ownerToken: "owner-B" },
+    ]) {
+      const round = roundFixture();
+      await seedRound(round);
+      const roundPath = `rounds/${round.id}.json`;
+      const before = await bytes(roundPath);
+      expect(await markPureTrackReady(round.id, params))
+        .toEqual({ updated: false, previousStatus: "processing" });
+      expect(await bytes(roundPath)).toEqual(before);
+    }
+
+    const missingOwner = roundFixture();
+    missingOwner.pureTrack = { attemptId: "attempt-A", status: "processing" };
+    await seedRound(missingOwner);
+    expect(await markPureTrackReady(missingOwner.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-A",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+  });
+
+  test("markPureTrackReady accepts a matching processing attempt and clears the error", async () => {
+    const round = roundFixture();
+    round.pureTrack = { ...round.pureTrack, status: "processing", ownerToken: "owner-A", error: "old_error" };
+    await seedRound(round);
+
+    const result = await markPureTrackReady(round.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-A",
+    });
+
+    expect(result).toEqual({ updated: true, previousStatus: "processing" });
+    const updated = (await readRound(round.id)).pureTrack;
+    expect(updated).toMatchObject({
+      attemptId: "attempt-A",
+      status: "ready",
+      ownerToken: "owner-A",
+    });
+    expect(updated).not.toHaveProperty("error");
+  });
+
+  test("requeuePureTrackAttempt rejects wrong attempt/owner and non-processing statuses", async () => {
+    const round = roundFixture();
+    await seedRound(round);
+    const roundPath = `rounds/${round.id}.json`;
+    const before = await bytes(roundPath);
+    expect(await requeuePureTrackAttempt(round.id, {
+      attemptId: "attempt-B",
+      ownerToken: "owner-A",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+    expect(await requeuePureTrackAttempt(round.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-B",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+    expect(await bytes(roundPath)).toEqual(before);
+
+    for (const status of ["pending", "ready", "failed"] as const) {
+      const other = roundFixture();
+      other.pureTrack = { ...other.pureTrack, status, ownerToken: "owner-A" };
+      await seedRound(other);
+      expect(await requeuePureTrackAttempt(other.id, {
+        attemptId: "attempt-A",
+        ownerToken: "owner-A",
+      })).toEqual({ updated: false, previousStatus: status });
+    }
+  });
+
+  test("requeuePureTrackAttempt accepts a matching processing attempt, clears the error and preserves the owner", async () => {
+    const round = roundFixture();
+    round.pureTrack = { ...round.pureTrack, status: "processing", ownerToken: "owner-A", error: "old_error" };
+    await seedRound(round);
+
+    const result = await requeuePureTrackAttempt(round.id, {
+      attemptId: "attempt-A",
+      ownerToken: "owner-A",
+    });
+
+    expect(result).toEqual({ updated: true, previousStatus: "processing" });
+    const updated = (await readRound(round.id)).pureTrack;
+    expect(updated).toMatchObject({
+      attemptId: "attempt-A",
+      status: "pending",
+      ownerToken: "owner-A",
+    });
+    expect(updated).not.toHaveProperty("error");
+  });
+
+  test("markPureTrackFailed rejects wrong attempt, wrong owner, and non-active statuses", async () => {
+    const round = roundFixture();
+    await seedRound(round);
+    const roundPath = `rounds/${round.id}.json`;
+    const before = await bytes(roundPath);
+    expect(await markPureTrackFailed(round.id, {
+      attemptId: "attempt-B",
+      error: "worker_failed",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+    expect(await markPureTrackFailed(round.id, {
+      attemptId: "attempt-A",
+      error: "worker_failed",
+      ownerToken: "owner-B",
+    })).toEqual({ updated: false, previousStatus: "processing" });
+    expect(await bytes(roundPath)).toEqual(before);
+
+    for (const status of ["ready", "failed"] as const) {
+      const other = roundFixture();
+      other.pureTrack = { ...other.pureTrack, status };
+      await seedRound(other);
+      expect(await markPureTrackFailed(other.id, {
+        attemptId: "attempt-A",
+        error: "worker_failed",
+      })).toEqual({ updated: false, previousStatus: status });
+    }
+  });
+
+  test.each(["pending", "processing"] as const)(
+    "markPureTrackFailed accepts a %s attempt with and without an owner token",
+    async (status) => {
+      for (const ownerToken of [undefined, "owner-A"] as const) {
+        const round = roundFixture();
+        round.pureTrack = { attemptId: "attempt-A", status, ownerToken: "owner-A" };
+        await seedRound(round);
+
+        const result = await markPureTrackFailed(round.id, {
+          attemptId: "attempt-A",
+          error: "worker_failed",
+          ...(ownerToken === undefined ? {} : { ownerToken }),
+        });
+
+        expect(result).toEqual({ updated: true, previousStatus: status });
+        expect((await readRound(round.id)).pureTrack).toMatchObject({
+          attemptId: "attempt-A",
+          status: "failed",
+          error: "worker_failed",
+        });
+      }
+    },
+  );
+
+  test("markPureTrackFailed sanitises unsafe error text and keeps safe codes", async () => {
+    const round = roundFixture();
+    round.pureTrack = { ...round.pureTrack, status: "pending" };
+    await seedRound(round);
+
+    await markPureTrackFailed(round.id, { attemptId: "attempt-A", error: "email matt@example.test" });
+    expect((await readRound(round.id)).pureTrack?.error).toBe("PureTrack group operation failed");
+
+    const safe = roundFixture();
+    safe.pureTrack = { ...safe.pureTrack, status: "pending" };
+    await seedRound(safe);
+    await markPureTrackFailed(safe.id, { attemptId: "attempt-A", error: "enqueue_failed" });
+    expect((await readRound(safe.id)).pureTrack?.error).toBe("enqueue_failed");
   });
 });

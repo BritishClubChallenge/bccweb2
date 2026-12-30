@@ -23,7 +23,7 @@ import {
   readPrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
-import * as pureTrack from "../../lib/puretrack.js";
+import * as pureTrackGroups from "../../lib/puretrackGroups.js";
 
 // ─── External-service mocks (deterministic + no real I/O) ─────────────────────
 const pdfMock = vi.hoisted(() => ({
@@ -91,7 +91,7 @@ describe("brief lifecycle end-to-end via API handlers (no direct brief blob writ
   });
 
   test("create seeds brief -> PUT /brief edit -> brief-complete freezes -> sign -> lock refreshes derived", async () => {
-    const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
+    const createPureTrackGroupsSpy = vi.spyOn(pureTrackGroups, "createPureTrackGroups");
     const built = await buildRound({
       state: "Proposed",
       organisingClubName: "E2E Test Club",

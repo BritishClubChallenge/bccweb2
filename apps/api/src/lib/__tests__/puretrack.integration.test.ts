@@ -5,13 +5,9 @@ import { fileURLToPath } from "url";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import type { Round } from "@bccweb/types";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
-import {
-  createPureTrackGroups,
-  listMyGroups,
-  roundGroupName,
-  teamGroupName,
-  type PureTrackRoundResult,
-} from "../puretrack.js";
+import { listMyGroups } from "../puretrackApi.js";
+import { createPureTrackGroups, type PureTrackRoundResult } from "../puretrackGroups.js";
+import { roundGroupName, teamGroupName } from "../puretrackNames.js";
 
 try {
   process.loadEnvFile(fileURLToPath(new URL("../../../.env", import.meta.url)));

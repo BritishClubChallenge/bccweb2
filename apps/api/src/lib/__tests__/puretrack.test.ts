@@ -82,7 +82,7 @@ describe("PureTrack API contracts", () => {
     { access_token: "" },
     {},
   ])("rejects a login response without a usable access token: %s", async (body) => {
-    const { authenticate } = await import("../puretrack.js");
+    const { authenticate } = await import("../puretrackApi.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock.mockResolvedValueOnce(jsonResponse(body));
 
@@ -93,7 +93,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("tolerates unexpected keys in the login response (regression: PureTrack added `pro`)", async () => {
-    const { authenticate } = await import("../puretrack.js");
+    const { authenticate } = await import("../puretrackApi.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ access_token: "token", pro: true }))
@@ -110,7 +110,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("reuses one authenticated session for list and create calls", async () => {
-    const { createGroup, listMyGroups } = await import("../puretrack.js");
+    const { createGroup, listMyGroups } = await import("../puretrackApi.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ data: [{ id: 7, name: "Round", slug: "round" }] }))
@@ -130,7 +130,7 @@ describe("PureTrack API contracts", () => {
 
   it("checks the fence again before the CSRF request", async () => {
     // Given
-    const { authenticate } = await import("../puretrack.js");
+    const { authenticate } = await import("../puretrackApi.js");
     const guardLost = new Error("guard lost");
     const beforeOutbound = vi.fn()
       .mockResolvedValueOnce(undefined)
@@ -145,7 +145,7 @@ describe("PureTrack API contracts", () => {
 
   it("blocks listing when the outbound fence is lost", async () => {
     // Given
-    const { listMyGroups } = await import("../puretrack.js");
+    const { listMyGroups } = await import("../puretrackApi.js");
     const guardLost = new Error("guard lost");
     const beforeOutbound = vi.fn().mockRejectedValueOnce(guardLost);
 
@@ -160,14 +160,14 @@ describe("PureTrack API contracts", () => {
     [{ data: [{ id: 0, name: "Name", slug: "slug" }] }, "non-positive group id"],
     [{ groups: [] }, "missing data"],
   ])("rejects a malformed list response: %s (%s)", async (body) => {
-    const { listMyGroups } = await import("../puretrack.js");
+    const { listMyGroups } = await import("../puretrackApi.js");
     fetchMock.mockResolvedValueOnce(jsonResponse(body));
 
     await expect(listMyGroups(session, vi.fn().mockResolvedValue(undefined))).rejects.toThrow();
   });
 
   it("tolerates and strips unexpected keys in a list response and its groups", async () => {
-    const { listMyGroups } = await import("../puretrack.js");
+    const { listMyGroups } = await import("../puretrackApi.js");
     fetchMock.mockResolvedValueOnce(jsonResponse({
       data: [{ id: 1, name: "Name", slug: "slug", pro: true }],
       extra: true,
@@ -179,7 +179,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("preserves a valid cleanupId when the full create response is malformed", async () => {
-    const { createGroup, PureTrackCreateResponseError } = await import("../puretrack.js");
+    const { createGroup, PureTrackCreateResponseError } = await import("../puretrackApi.js");
     fetchMock.mockResolvedValueOnce(jsonResponse({ id: 41, name: "Name" }));
 
     const error = await createGroup("Name", vi.fn().mockResolvedValue(undefined), session).catch((cause: unknown) => cause);
@@ -190,7 +190,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("returns a created group with unexpected keys stripped instead of treating it as an orphan", async () => {
-    const { createGroup } = await import("../puretrack.js");
+    const { createGroup } = await import("../puretrackApi.js");
     fetchMock.mockResolvedValueOnce(jsonResponse({ id: 41, name: "Name", slug: "slug", pro: true }));
 
     const created = await createGroup("Name", vi.fn().mockResolvedValue(undefined), session);
@@ -200,7 +200,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("emits orphan telemetry when malformed create JSON has no safe cleanup id", async () => {
-    const { createGroup, PureTrackCreateResponseError } = await import("../puretrack.js");
+    const { createGroup, PureTrackCreateResponseError } = await import("../puretrackApi.js");
     fetchMock.mockResolvedValueOnce(jsonResponse({ id: "41", name: "Name", slug: "slug" }));
 
     const error = await createGroup("Name", vi.fn().mockResolvedValue(undefined), session).catch((cause: unknown) => cause);
@@ -214,7 +214,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("sends the unchanged group body after the outbound fence", async () => {
-    const { createGroup } = await import("../puretrack.js");
+    const { createGroup } = await import("../puretrackApi.js");
     const order: string[] = [];
     const beforeOutbound = vi.fn(async () => { order.push("fence"); });
     fetchMock.mockImplementationOnce(async (_url, init) => {
@@ -240,7 +240,7 @@ describe("PureTrack API contracts", () => {
   });
 
   it("reports sequential mid-batch delete progress and tolerates already-gone groups", async () => {
-    const { deleteGroups, PureTrackDeleteError } = await import("../puretrack.js");
+    const { deleteGroups, PureTrackDeleteError } = await import("../puretrackApi.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -268,7 +268,7 @@ describe("PureTrack API contracts", () => {
 
   it("returns the actual deleted and already-gone ids after a successful delete batch", async () => {
     // Given
-    const { deleteGroups } = await import("../puretrack.js");
+    const { deleteGroups } = await import("../puretrackApi.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -293,7 +293,7 @@ describe("PureTrack API contracts", () => {
       );
       return controller.signal;
     });
-    const { listMyGroups, PURETRACK_REQUEST_TIMEOUT_MS } = await import("../puretrack.js");
+    const { listMyGroups, PURETRACK_REQUEST_TIMEOUT_MS } = await import("../puretrackApi.js");
     fetchMock.mockImplementationOnce((_input, init) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
     }));
@@ -318,7 +318,7 @@ describe("PureTrack API contracts", () => {
       );
       return controller.signal;
     });
-    const { listMyGroups, PURETRACK_REQUEST_TIMEOUT_MS } = await import("../puretrack.js");
+    const { listMyGroups, PURETRACK_REQUEST_TIMEOUT_MS } = await import("../puretrackApi.js");
     let rejectBody: ((reason: unknown) => void) | undefined;
     let requestSignal: AbortSignal | undefined;
     fetchMock.mockImplementationOnce(async (_input, init) => {
@@ -367,7 +367,7 @@ describe("createPureTrackGroups guarded orchestration", () => {
   });
 
   it("reuses a supplied session and sends comma-free generated group names", async () => {
-    const { createPureTrackGroups } = await import("../puretrack.js");
+    const { createPureTrackGroups } = await import("../puretrackGroups.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ id: 1, name: "Round", slug: "round" }))
@@ -406,7 +406,7 @@ describe("createPureTrackGroups guarded orchestration", () => {
 
   it("carries the round id when its record write and immediate delete both fail", async () => {
     // Given
-    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrack.js");
+    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrackGroups.js");
     const recordError = new Error("record write failed");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     writePrivateBlobSpy.mockRejectedValueOnce(recordError);
@@ -432,7 +432,7 @@ describe("createPureTrackGroups guarded orchestration", () => {
 
   it("carries round and team ids when a team record write and immediate delete both fail", async () => {
     // Given
-    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrack.js");
+    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrackGroups.js");
     const recordError = new Error("team record write failed");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     writePrivateBlobSpy
@@ -460,7 +460,7 @@ describe("createPureTrackGroups guarded orchestration", () => {
   });
 
   it("carries every exact cleanup id after a partial import failure", async () => {
-    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrack.js");
+    const { createPureTrackGroups, PureTrackGroupOperationError } = await import("../puretrackGroups.js");
     const beforeOutbound = vi.fn().mockResolvedValue(undefined);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ id: 51, name: "Round", slug: "round" }))
@@ -477,7 +477,7 @@ describe("createPureTrackGroups guarded orchestration", () => {
   });
 
   it("preserves team and round skip semantics when pilots lack PureTrack ids", async () => {
-    const { createPureTrackGroups } = await import("../puretrack.js");
+    const { createPureTrackGroups } = await import("../puretrackGroups.js");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const result = await createPureTrackGroups(makeRound(), new Map());

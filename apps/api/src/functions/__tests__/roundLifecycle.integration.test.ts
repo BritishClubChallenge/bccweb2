@@ -25,7 +25,7 @@ import {
 import { buildRound, type BuildSlotSpec } from "../../__tests__/helpers/roundStateBuilder.js";
 import { signaturePath } from "../../lib/signTofly/ledger.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
-import * as pureTrack from "../../lib/puretrack.js";
+import * as pureTrackGroups from "../../lib/puretrackGroups.js";
 import * as blobModule from "../../lib/blob.js";
 
 // One-shot seam: run a racing write AFTER completeRound's pre-lease read but
@@ -131,7 +131,7 @@ describe("round lifecycle integration", () => {
   });
 
   it("happy path create -> confirm -> brief-complete -> sign -> lock enqueues PDF job and freezes brief metadata", async () => {
-    const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
+    const createPureTrackGroupsSpy = vi.spyOn(pureTrackGroups, "createPureTrackGroups");
     const ctx = await seedCreatedRoundViaHandlers();
     await seedBrief(ctx, { windSpeedDirection: "W 10kt" });
 

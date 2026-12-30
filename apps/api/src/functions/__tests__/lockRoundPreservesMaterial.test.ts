@@ -32,7 +32,7 @@ import {
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash, MATERIAL_BRIEF_FIELDS } from "../../lib/signTofly/briefVersion.js";
-import * as pureTrack from "../../lib/puretrack.js";
+import * as pureTrackGroups from "../../lib/puretrackGroups.js";
 
 // ─── External-service mocks (deterministic + no real I/O) ─────────────────────
 const pdfMock = vi.hoisted(() => ({
@@ -234,7 +234,7 @@ describe("lockRound preserves the frozen material hash while refreshing teams (T
 
   it("keeps briefer-authored material + a byte-stable frozen hash, and repopulates team snapshots", async () => {
     const ctx = await seedBriefCompleteRound();
-    const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
+    const createPureTrackGroupsSpy = vi.spyOn(pureTrackGroups, "createPureTrackGroups");
     const brief = frozen(
       buildBrief(ctx, {
         briefersNotes: "Authored briefer notes",

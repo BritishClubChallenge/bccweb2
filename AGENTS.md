@@ -347,7 +347,7 @@ documented rationale in the PR + an entry here.
 
 ## Testing — Critical Gotchas
 
-**Vitest 4.1.9** (root devDep). Root [`vitest.config.ts`](vitest.config.ts) `test.projects`
+**Vitest 4.1.12** (root devDep). Root [`vitest.config.ts`](vitest.config.ts) `test.projects`
 covers `packages/{scoring,types,schemas}` + `apps/{api,web}`. API tests select a storage
 mode per file from `apps/api/test-storage-selection.json`: default **memory** (in-memory
 blob adapter, no emulator), with explicit `azureEmulator` (real Azurite for genuine
