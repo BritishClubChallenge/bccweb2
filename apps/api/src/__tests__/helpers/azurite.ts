@@ -1,41 +1,32 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 /**
- * Azurite lifecycle for API integration tests.
+ * Storage adapter / Azurite lifecycle for API tests.
  *
- * - beforeAll: create both containers ("data", "data-private") in Azurite
+ * Three per-file modes selected from `test-storage-selection.json`:
+ * - `memory` (default): in-memory blob adapter, no Azurite process, no
+ *   container create/delete; `resetBlobSingletons()` yields a fresh empty store.
+ * - `azure-emulator`: real Azurite + Azure adapter; beforeAll creates the
+ *   per-file random containers and afterAll deletes them.
+ * - `azure-mocked`: Azure adapter with mocked SDK; no emulator I/O.
  *
  * `scripts/with-azurite.mjs` starts a private, fresh emulator per run on
- * dedicated ports, so there is no stale `test-*` state to sweep.
- *
- * Requires Azurite running locally (`make test` provides one).
- * Uses BLOB_CONNECTION_STRING defaulting to the Azurite dev connection string.
+ * dedicated ports for the emulator-backed suites.
  *
  * Per-file container isolation: each test file gets its own
  * test-data-<rand>/test-priv-<rand> containers. resetBlobSingletons()
- * ensures the lib/blob.ts module re-reads BLOB_CONTAINER_NAME from env
- * so isolation is correct regardless of vitest pool config
- * (singleThread/singleFork would otherwise reuse the first file's
- * containers silently).
+ * ensures the lib/blob.ts module re-reads BLOB_CONTAINER_NAME (and the active
+ * adapter) from env so isolation is correct regardless of vitest pool config.
  */
 
 import { randomBytes } from "node:crypto";
-import { BlobServiceClient, ContainerClient } from "@azure/storage-blob";
 import { afterAll, beforeAll, expect } from "vitest";
-import { resetBlobSingletons } from "../../lib/blob.js";
+import { getContainerClient, resetBlobSingletons } from "../../lib/blob.js";
+import type { BlobContainerHandle } from "../../lib/blobStore.js";
+import { resolveTestStorageMode } from "./storageSelection.js";
 
-// Test files that fully mock the storage SDK and never touch Azurite. Kept as an
-// explicit allowlist (by basename) so a new file is provisioned by default.
-const SKIP_AZURITE = new Set([
-  "storageClients.test.ts",
-  "blob.singleton.test.ts",
-  "blob.ensureIndex.test.ts",
-  "blob.leaseRenewing.test.ts",
-  "blob.leaseRetry.test.ts",
-]);
-
-const testFile = expect.getState().testPath?.split("/").pop() ?? "";
-const usesAzurite = !SKIP_AZURITE.has(testFile);
+const testPath = expect.getState().testPath;
+const mode = resolveTestStorageMode(testPath);
 
 // MODULE SCOPE: must run before any test imports of lib/blob.ts read these envs.
 const suffix = randomBytes(6).toString("hex");
@@ -43,6 +34,11 @@ export const PUBLIC_CONTAINER = "test-data-" + suffix;
 export const PRIVATE_CONTAINER = "test-priv-" + suffix;
 process.env.BLOB_CONTAINER_NAME = PUBLIC_CONTAINER;
 process.env.BLOB_PRIVATE_CONTAINER_NAME = PRIVATE_CONTAINER;
+if (mode === "memory") {
+  process.env.BLOB_STORAGE_ADAPTER = "memory";
+} else {
+  delete process.env.BLOB_STORAGE_ADAPTER;
+}
 
 // Azurite well-known development connection string
 const AZURITE_CONNECTION_STRING =
@@ -53,45 +49,35 @@ const AZURITE_CONNECTION_STRING =
 export const CONNECTION_STRING =
   process.env["BLOB_CONNECTION_STRING"] ?? AZURITE_CONNECTION_STRING;
 
-let blobService: BlobServiceClient;
-let publicContainer: ContainerClient;
-let privateContainer: ContainerClient;
-
-export function getBlobService(): BlobServiceClient {
-  return blobService;
+export function getPublicContainer(): BlobContainerHandle {
+  return getContainerClient("public");
 }
 
-export function getPublicContainer(): ContainerClient {
-  return publicContainer;
-}
-
-export function getPrivateContainer(): ContainerClient {
-  return privateContainer;
+export function getPrivateContainer(): BlobContainerHandle {
+  return getContainerClient("private");
 }
 
 // ─── Lifecycle hooks ─────────────────────────────────────────────────────────
 
 beforeAll(async () => {
-  if (!usesAzurite) return;
-  blobService = BlobServiceClient.fromConnectionString(CONNECTION_STRING);
-
   // Re-initialize lib/blob.ts singletons so they re-read the env vars set
-  // at module scope above. Without this, vitest pool configs like
-  // singleThread/singleFork would share the first file's containers.
+  // at module scope above (fresh empty in-memory store in memory mode).
   resetBlobSingletons();
+  if (mode !== "azure-emulator") return;
 
-  publicContainer = blobService.getContainerClient(PUBLIC_CONTAINER);
-  privateContainer = blobService.getContainerClient(PRIVATE_CONTAINER);
-
-  // Create containers idempotently
-  await publicContainer.createIfNotExists({ access: "blob" });
-  await privateContainer.createIfNotExists();
+  // Create per-file containers idempotently in Azurite
+  await getPublicContainer().createIfNotExists({ access: "blob" });
+  await getPrivateContainer().createIfNotExists();
 });
 
 afterAll(async () => {
-  if (!usesAzurite) return;
+  if (mode === "memory") {
+    resetBlobSingletons();
+    return;
+  }
+  if (mode !== "azure-emulator") return;
   await Promise.all([
-    publicContainer.deleteIfExists(),
-    privateContainer.deleteIfExists(),
+    getPublicContainer().deleteIfExists(),
+    getPrivateContainer().deleteIfExists(),
   ]);
 });

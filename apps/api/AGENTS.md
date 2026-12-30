@@ -34,7 +34,9 @@ Five queue-trigger modules (see the architecture doc for the flows they drive):
   signature checks, then re-scores the matching flight attempt with durable replay
   protection; poison handling marks matching pending attempts as worker-failed.
 
-Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob`, `blobJson`, `blobPath`,
+Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob` (facade),
+`blobStore` + `blobStoreAzure` + `blobStoreMemory` (storage adapter port and its two
+implementations), `queueStoreMemory` (test-only queue producer sink), `blobJson`, `blobPath`,
 `auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
 `rateLimit`, `recompute`, `recordTransaction`, `roundGates`, `roundBrief`, `roundRecord`,
 `roundPaths`, `roundTransitions`, `puretrack`, `teamCaptain`, `briefPdf`, `queue`,
@@ -88,16 +90,23 @@ Terraform sets deployed `APP_URL` from the required `app_url` input. Copy the ex
 
 Vitest ([vitest.config.ts](vitest.config.ts)):
 
-- **Per-file Azurite containers**: each test file gets its own `test-data-<rand>` /
-  `test-priv-<rand>`, deleted in `afterAll`. The run's emulator is fresh, so there is
-  no stale state to sweep; files that fully mock the storage SDK opt out of container
-  provisioning via the allowlist in `helpers/azurite.ts`. Isolation must NOT rely on
-  fresh-worker-per-file —
-  `helpers/setup.ts` calls `resetBlobSingletons()` before container creation (contains
-  blast radius: a file crashing mid-lease can't stall the next behind a 30s lease
-  timeout). Test entrypoints run against a private in-memory Azurite started by
-  `scripts/with-azurite.mjs` on dedicated ports (see root AGENTS.md); a direct
-  `npx vitest` falls back to the dev emulator on `:10000` and needs `make azurite`.
+- **Per-file storage mode**: [test-storage-selection.json](test-storage-selection.json)
+  classifies every API test file via `helpers/storageSelection.ts`. Default is
+  **memory** (in-memory blob adapter, no Azurite, no container create/delete, fresh empty
+  store per file via `resetBlobSingletons()`); `azureEmulator` is the exact real-storage
+  allowlist (storage primitives, lease timing, queue receive, HTTP ACL, SDK-spy
+  concurrency suites) which gets per-file `test-data-<rand>` / `test-priv-<rand>`
+  containers created in `beforeAll` and deleted in `afterAll`; `azureMocked` mocks the
+  SDK and performs no emulator I/O. `make test-memory` runs only the memory-selected
+  suites with no emulator. The shared contract suite
+  (`src/lib/__tests__/blobStore.contract.ts`, run by `blobStore.azure.test.ts` and
+  `blobStore.memory.test.ts`) verifies both adapters against the same cases, and
+  `src/lib/__tests__/blobAdapterBoundary.test.ts` pins the SDK-import
+  boundary. Isolation must NOT rely on fresh-worker-per-file — `helpers/azurite.ts`
+  calls `resetBlobSingletons()` in `beforeAll`. Test entrypoints run emulator-selected
+  files against a private in-memory Azurite started by `scripts/with-azurite.mjs` on
+  dedicated ports (see root AGENTS.md); a direct `npx vitest` falls back to the dev
+  emulator on `:10000` and needs `make azurite` for those files.
 - `@azure/functions` is **mocked** — `app.http()` populates a registry; tests invoke via
   `getRegisteredHandler(name)` (queue triggers via `getRegisteredQueueHandler(name)`).
   `email`, `pdf`, `puretrack` are mocked too. `helpers/seed.ts` prefers handlers but uses

@@ -122,6 +122,39 @@ valid for non-JSON artifacts and explicitly justified lease/index operations.
   `apps/api/src/__tests__/roundFixtureGuard.test.ts`. A new category must update the
   banner and this section.
 
+## Storage adapter and in-memory test mode
+
+Every blob operation goes through the storage adapter port in
+[`apps/api/src/lib/blobStore.ts`](../../apps/api/src/lib/blobStore.ts), with two
+implementations below the public [`blob.ts`](../../apps/api/src/lib/blob.ts) facade:
+
+- **Azure adapter** ([`blobStoreAzure.ts`](../../apps/api/src/lib/blobStoreAzure.ts)) —
+  returns the real SDK clients unchanged (production behaviour and SDK prototype-spy
+  tests are untouched).
+- **In-memory adapter** ([`blobStoreMemory.ts`](../../apps/api/src/lib/blobStoreMemory.ts)) —
+  test-only (`BLOB_STORAGE_ADAPTER=memory`, permitted only when `NODE_ENV=test`),
+  implements the same bytes/conditions/ETag/lease/list/copy/append/404/409/412 contract
+  with all state inside one adapter instance (fresh per `resetBlobSingletons()`).
+
+`blob.ts` remains the facade (container-name resolution, path guard, lease retry/renewing
+rules) and exposes `getContainerClient("public"|"private")` as the only raw-container
+entry for the eight documented seams. The multi-record transaction primitive
+(`recordTransaction.ts`) keeps its `{ path, container, ... }` record interface and
+resolves leases/snapshots/restores through the active adapter. The shared contract suite
+(`src/lib/__tests__/blobStore.contract.ts`) runs identical cases against both adapters,
+and `blobAdapterBoundary.test.ts` pins the SDK-import boundary.
+
+API test files select a storage mode from `apps/api/test-storage-selection.json`:
+default **memory** (no emulator); an exact `azureEmulator` allowlist keeps genuinely
+storage/queue/HTTP-ACL/lease-timing/SDK-spy suites on Azurite; an exact `azureMocked`
+allowlist runs SDK-mocked suites without emulator I/O. `make test-memory` runs the
+memory-selected suites offline, while `make test`/`make test-heavy` still cover every
+suite. In memory mode `storageClients.getRuntimeQueueClient` returns a **test-only
+producer-only** in-memory queue sink (`queueStoreMemory.ts`) so lifecycle tests that
+enqueue need no emulator; it records the same base64 wire format (`createIfNotExists` is
+a no-op) and throws on consumer operations. Queue consumers, poison and visibility
+behaviour remain real-storage only.
+
 ## Storage Queues
 
 Ten queues, all in Account A (`stbccweb<env>rt`, the runtime account — see

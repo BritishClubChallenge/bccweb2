@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { BlobClient } from "@azure/storage-blob";
 import type {
   Round,
   RoundBrief,
@@ -27,6 +26,7 @@ import { buildRound, type BuildSlotSpec } from "../../__tests__/helpers/roundSta
 import { signaturePath } from "../../lib/signTofly/ledger.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import * as pureTrack from "../../lib/puretrack.js";
+import * as blobModule from "../../lib/blob.js";
 
 // One-shot seam: run a racing write AFTER completeRound's pre-lease read but
 // BEFORE it acquires the completion lease, so a test can prove scoring runs on
@@ -505,12 +505,21 @@ describe("round lifecycle integration", () => {
     const ctx = await seedLockedScorableRound({ complete: true });
     const prior: Season = { id: `season-${ctx.year}`, year: ctx.year, active: true, rounds: [ctx.roundId], leagueTable: [] };
     await writePublicJson(`seasons/${ctx.year}.json`, prior);
-    const original = BlobClient.prototype.beginCopyFromURL;
-    vi.spyOn(BlobClient.prototype, "beginCopyFromURL").mockImplementationOnce(function (this: BlobClient, source, options) {
-      if (this.name === `seasons/${ctx.year}.json`) throw new Error("copy failed after tmp write");
-      return original.call(this, source, options);
-    });
-    restoredSpies.push(() => vi.restoreAllMocks());
+    const originalGetBlobClient = blobModule.getBlobClient;
+    const copySpy = vi
+      .spyOn(blobModule, "getBlobClient")
+      .mockImplementation((path: string) => {
+        const client = originalGetBlobClient(path);
+        if (path === `seasons/${ctx.year}.json`) {
+          const wrapped = Object.create(client) as typeof client;
+          Reflect.set(wrapped, "beginCopyFromURL", () =>
+            Promise.reject(new Error("copy failed after tmp write")),
+          );
+          return wrapped;
+        }
+        return client;
+      });
+    restoredSpies.push(() => copySpy.mockRestore());
 
     await expect(recomputeSeason(ctx.year)).rejects.toThrow("copy failed after tmp write");
     await expect(readPublicJson<Season>(`seasons/${ctx.year}.json`)).resolves.toEqual(prior);

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { BlockBlobClient } from "@azure/storage-blob";
 import type { PureTrackGroup, Round, RoundBrief } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -265,8 +264,23 @@ describe("pureTrackGroups queue consumer", () => {
     // Given
     const job = await seedJob();
     const storageError = Object.assign(new Error("injected storage failure"), { statusCode: 500 });
-    const downloadSpy = vi.spyOn(BlockBlobClient.prototype, "downloadToBuffer")
-      .mockRejectedValueOnce(storageError);
+    const originalGetContainerClient = blob.getContainerClient;
+    const downloadSpy = vi
+      .spyOn(blob, "getContainerClient")
+      .mockImplementation((kind) => {
+        const container = originalGetContainerClient(kind);
+        if (kind !== "private") return container;
+        const wrapped = Object.create(container) as typeof container;
+        Reflect.set(wrapped, "getBlockBlobClient", (path: string) => {
+          const client = container.getBlockBlobClient(path);
+          const wrappedClient = Object.create(client) as typeof client;
+          Reflect.set(wrappedClient, "downloadToBuffer", () =>
+            Promise.reject(storageError),
+          );
+          return wrappedClient;
+        });
+        return wrapped;
+      });
     mockSuccessfulUpstream();
 
     // When

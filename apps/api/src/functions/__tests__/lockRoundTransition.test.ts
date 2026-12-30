@@ -22,7 +22,6 @@
  */
 import { randomUUID } from "node:crypto";
 import type { HttpResponseInit } from "@azure/functions";
-import { BlockBlobClient } from "@azure/storage-blob";
 import type { Round, RoundBrief, RoundStatus, Signature, User } from "@bccweb/types";
 import { ROUND_STATUSES } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +37,7 @@ import {
   readPublicJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import * as blobModule from "../../lib/blob.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { writeSignature } from "../../lib/signTofly/ledger.js";
@@ -803,29 +803,48 @@ describe("lockRound contract characterisation (issue 275, red-first)", () => {
     const admin = { id: ctx.adminUserId, email: ctx.adminEmail };
 
     control.failRoundWrite = true;
+    let rollbackSpy: { mockRestore: () => void } | undefined;
     control.onRoundWriteFailure = () => {
-      vi.spyOn(BlockBlobClient.prototype, "upload").mockRejectedValueOnce(
-        new Error("injected rollback failure"),
-      );
+      const original = blobModule.getPrivateBlockBlobClient;
+      rollbackSpy = vi
+        .spyOn(blobModule, "getPrivateBlockBlobClient")
+        .mockImplementation((path: string) => {
+          const client = original(path);
+          if (
+            path.startsWith("round-briefs/") ||
+            path.startsWith("rounds/")
+          ) {
+            const wrapped = Object.create(client) as typeof client;
+            Reflect.set(wrapped, "upload", () =>
+              Promise.reject(new Error("injected rollback failure")),
+            );
+            return wrapped;
+          }
+          return client;
+        });
     };
 
-    const res = await lock(admin, ctx.roundId);
+    try {
+      const res = await lock(admin, ctx.roundId);
 
-    expect(res.status).toBe(500);
-    expect(res.jsonBody).toEqual(PERSIST_FAILED);
-    expect(telemetryMock.trackEvent).toHaveBeenCalledTimes(1);
-    expect(telemetryMock.trackEvent).toHaveBeenCalledWith({
-      name: "puretrack.crossBlobReconcileRequired",
-      properties: {
-        roundId: ctx.roundId,
-        operation: "lock",
-        roundWriteError: "Error",
-        rollbackError: "Error",
-      },
-    });
-    expect(
-      (await readPrivateJson<Round>(`rounds/${ctx.roundId}.json`))?.status,
-    ).toBe("BriefComplete");
+      expect(res.status).toBe(500);
+      expect(res.jsonBody).toEqual(PERSIST_FAILED);
+      expect(telemetryMock.trackEvent).toHaveBeenCalledTimes(1);
+      expect(telemetryMock.trackEvent).toHaveBeenCalledWith({
+        name: "puretrack.crossBlobReconcileRequired",
+        properties: {
+          roundId: ctx.roundId,
+          operation: "lock",
+          roundWriteError: "Error",
+          rollbackError: "Error",
+        },
+      });
+      expect(
+        (await readPrivateJson<Round>(`rounds/${ctx.roundId}.json`))?.status,
+      ).toBe("BriefComplete");
+    } finally {
+      rollbackSpy?.mockRestore();
+    }
   });
 
   it("e4 BRIEF_PERSIST_FAILED: the brief vanishes between the pre-lease check and the leased read -> 500, not 404", async () => {

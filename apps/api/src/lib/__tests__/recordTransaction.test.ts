@@ -31,6 +31,7 @@
 
 import { randomUUID } from "node:crypto";
 import { BlobLeaseClient, BlockBlobClient } from "@azure/storage-blob";
+import type { BlobLeaseClientHandle } from "../blobStore.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   getPrivateContainer,
@@ -80,10 +81,12 @@ function blobPathFromUrl(url: string): string {
 }
 
 function leasePaths(instances: readonly unknown[]): string[] {
-  return instances.map((instance) => blobPathFromUrl((instance as BlobLeaseClient).url));
+  return instances.map((instance) =>
+    blobPathFromUrl((instance as { url: string }).url),
+  );
 }
 
-async function holdOutOfBandLease(path: string): Promise<BlobLeaseClient> {
+async function holdOutOfBandLease(path: string): Promise<BlobLeaseClientHandle> {
   const leaseClient = getPrivateContainer().getBlobClient(path).getBlobLeaseClient();
   await leaseClient.acquireLease(15);
   return leaseClient;

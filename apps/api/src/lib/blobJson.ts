@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { BlobClient } from "@azure/storage-blob";
 import { jsonDeepEqual } from "@bccweb/schemas";
 import type * as z from "zod/v4";
 
 import { readBlob, writeBlob, writePrivateBlob } from "./blob.js";
+import type { BlobClientHandle } from "./blobStore.js";
 import { BlobShapeError } from "./http.js";
 
 type CreateOnlyOptions = { ifNoneMatch?: "*" };
@@ -100,7 +100,7 @@ function observeBeforeWrite<T>(path: string, schema: z.ZodType<T>, data: T): voi
 }
 
 export async function readJson<T>(
-  client: BlobClient,
+  client: BlobClientHandle,
   schema: z.ZodType<T>,
   path: string,
 ): Promise<T> {

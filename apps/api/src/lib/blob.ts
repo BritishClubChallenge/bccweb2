@@ -1,29 +1,29 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type {
-  BlobServiceClient,
-  ContainerClient,
-  BlobClient,
-  BlockBlobClient,
-} from "@azure/storage-blob";
 import { getTelemetryClient } from "./telemetry.js";
 import { assertSafeBlobPath } from "./blobPath.js";
+import { resetStorageClientSingletons } from "./storageClients.js";
 import {
-  getBlobServiceClient,
-  resetStorageClientSingletons,
-} from "./storageClients.js";
+  resolveBlobAdapterKind,
+  type BlobClientHandle,
+  type BlobContainerHandle,
+  type BlobContainerKind,
+  type BlobStoreAdapter,
+} from "./blobStore.js";
+import { createAzureBlobStoreAdapter } from "./blobStoreAzure.js";
+import { createInMemoryBlobStoreAdapter } from "./blobStoreMemory.js";
 
 // ─── Client singletons ────────────────────────────────────────────────────────
 
-let _container: ContainerClient | null = null;
-let _privateContainer: ContainerClient | null = null;
-let _blobService: BlobServiceClient | null = null;
+let _adapter: BlobStoreAdapter | null = null;
+let _container: BlobContainerHandle | null = null;
+let _privateContainer: BlobContainerHandle | null = null;
 
-// TEST-ONLY: clears module-level container/service caches so the next access re-reads BLOB_CONNECTION_STRING / BLOB_CONTAINER_NAME / BLOB_PRIVATE_CONTAINER_NAME from env. Used by helpers/azurite.ts beforeAll to make per-file test container isolation pool-config-proof.
+// TEST-ONLY: clears module-level adapter/container caches so the next access re-reads BLOB_CONNECTION_STRING / BLOB_CONTAINER_NAME / BLOB_PRIVATE_CONTAINER_NAME and BLOB_STORAGE_ADAPTER from env (and, in memory mode, yields a fresh empty store). Used by helpers/azurite.ts beforeAll to make per-file test container isolation pool-config-proof.
 export function resetBlobSingletons(): void {
+  _adapter = null;
   _container = null;
   _privateContainer = null;
-  _blobService = null;
   resetStorageClientSingletons();
 }
 
@@ -42,30 +42,44 @@ export class LeaseRenewalFailedError extends Error {
   }
 }
 
-function getBlobService(): BlobServiceClient {
-  if (_blobService) return _blobService;
-  _blobService = getBlobServiceClient();
-  return _blobService;
+function getAdapter(): BlobStoreAdapter {
+  if (_adapter) return _adapter;
+  _adapter = resolveBlobAdapterKind() === "memory"
+    ? createInMemoryBlobStoreAdapter()
+    : createAzureBlobStoreAdapter();
+  return _adapter;
 }
 
-function getContainer(): ContainerClient {
+function getContainer(): BlobContainerHandle {
   if (_container) return _container;
   const containerName = process.env["BLOB_CONTAINER_NAME"];
   if (!containerName) {
     throw new Error("BLOB_CONTAINER_NAME environment variable is not set");
   }
-  _container = getBlobService().getContainerClient(containerName);
+  _container = getAdapter().getContainerClient(containerName);
   return _container;
 }
 
-function getPrivateContainer(): ContainerClient {
+function getPrivateContainer(): BlobContainerHandle {
   if (_privateContainer) return _privateContainer;
   const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"];
   if (!containerName) {
     throw new Error("BLOB_PRIVATE_CONTAINER_NAME environment variable is not set");
   }
-  _privateContainer = getBlobService().getContainerClient(containerName);
+  _privateContainer = getAdapter().getContainerClient(containerName);
   return _privateContainer;
+}
+
+/**
+ * Raw-container seam: returns the active adapter's container handle for the
+ * public or private container. Used only by the documented raw seams (config,
+ * clubs, seasonClubs, puretrack, puretrackGroups, signTofly wording/ledger/audit
+ * log); every other production path must use the path-guarded accessors below.
+ */
+export function getContainerClient(
+  kind: BlobContainerKind,
+): BlobContainerHandle {
+  return kind === "private" ? getPrivateContainer() : getContainer();
 }
 
 // ─── Path traversal guard ────────────────────────────────────────────────────
@@ -87,24 +101,24 @@ export { assertSafeBlobPath } from "./blobPath.js";
 
 // ─── Public container accessors ──────────────────────────────────────────────
 
-export function getBlobClient(path: string): BlobClient {
+export function getBlobClient(path: string): BlobClientHandle {
   assertSafeBlobPath(path);
   return getContainer().getBlobClient(path);
 }
 
-export function getBlockBlobClient(path: string): BlockBlobClient {
+export function getBlockBlobClient(path: string): BlobClientHandle {
   assertSafeBlobPath(path);
   return getContainer().getBlockBlobClient(path);
 }
 
 // ─── Private container accessors ─────────────────────────────────────────────
 
-export function getPrivateBlobClient(path: string): BlobClient {
+export function getPrivateBlobClient(path: string): BlobClientHandle {
   assertSafeBlobPath(path);
   return getPrivateContainer().getBlobClient(path);
 }
 
-export function getPrivateBlockBlobClient(path: string): BlockBlobClient {
+export function getPrivateBlockBlobClient(path: string): BlobClientHandle {
   assertSafeBlobPath(path);
   return getPrivateContainer().getBlockBlobClient(path);
 }
@@ -117,7 +131,7 @@ export function getPrivateBlockBlobClient(path: string): BlockBlobClient {
  * Read a JSON blob. Throws a BlobStorageError with statusCode 404 if the blob
  * does not exist, which callers can use to detect a missing document.
  */
-export async function readBlob(blobClient: BlobClient): Promise<unknown> {
+export async function readBlob(blobClient: BlobClientHandle): Promise<unknown> {
   const response = await blobClient.download();
   const body = await streamToString(response.readableStreamBody!);
   return JSON.parse(body);
@@ -140,11 +154,11 @@ export async function writeBlob<T>(
   path: string,
   data: T,
   leaseId?: string,
-  options?: { ifNoneMatch?: string }
+  options?: { ifNoneMatch?: "*" }
 ): Promise<void> {
   const client = getBlockBlobClient(path);
   const content = JSON.stringify(data, null, 2);
-  const conditions: { leaseId?: string; ifNoneMatch?: string } = {};
+  const conditions: { leaseId?: string; ifNoneMatch?: "*" } = {};
   if (leaseId) conditions.leaseId = leaseId;
   if (options?.ifNoneMatch) conditions.ifNoneMatch = options.ifNoneMatch;
   await client.upload(content, Buffer.byteLength(content), {
@@ -170,11 +184,11 @@ export async function writePrivateBlob<T>(
   path: string,
   data: T,
   leaseId?: string,
-  options?: { ifNoneMatch?: string }
+  options?: { ifNoneMatch?: "*" }
 ): Promise<void> {
   const client = getPrivateBlockBlobClient(path);
   const content = JSON.stringify(data, null, 2);
-  const conditions: { leaseId?: string; ifNoneMatch?: string } = {};
+  const conditions: { leaseId?: string; ifNoneMatch?: "*" } = {};
   if (leaseId) conditions.leaseId = leaseId;
   if (options?.ifNoneMatch) conditions.ifNoneMatch = options.ifNoneMatch;
   await client.upload(content, Buffer.byteLength(content), {
@@ -314,7 +328,7 @@ export async function withPrivateLeaseRetry<T>(
 
 async function withLeaseOnClient<T>(
   path: string,
-  client: BlockBlobClient,
+  client: BlobClientHandle,
   fn: (leaseId: string) => Promise<T>
 ): Promise<T> {
   const leaseClient = client.getBlobLeaseClient();
@@ -368,7 +382,7 @@ export async function withPrivateLeaseRenewing<T>(
 
 async function withLeaseRenewingOnClient<T>(
   path: string,
-  client: BlockBlobClient,
+  client: BlobClientHandle,
   fn: (leaseId: string) => Promise<T>,
   opts: LeaseRenewingOptions
 ): Promise<T> {

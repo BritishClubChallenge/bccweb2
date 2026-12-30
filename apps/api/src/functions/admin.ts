@@ -17,12 +17,12 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { createHash, randomUUID } from "node:crypto";
-import type { ContainerClient } from "@azure/storage-blob";
 import type { AdminUserView, Config, Pilot, PilotEmailIndex, PilotSummary, User } from "@bccweb/types";
 import { AuthCredentialSchema, ConfigPatchSchema, ConfigSchema, PilotSchema, PilotSummarySchema, UserSchema, UuidIdSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import {
   ensureJsonIndexBlob,
+  getContainerClient,
   ensurePrivateJsonIndexBlob,
   getBlobClient,
   getPrivateBlobClient,
@@ -43,7 +43,6 @@ import { mutationRateLimit } from "../lib/rateLimit.js";
 import { recomputeSeason, updateRoundsIndex } from "../lib/recompute.js";
 import { runTransaction, translateLeaseConflict } from "../lib/recordTransaction.js";
 import { readRoundOrInternalError } from "../lib/roundRecord.js";
-import { getBlobServiceClient } from "../lib/storageClients.js";
 
 // ─── Auth helper ──────────────────────────────────────────────────────────────
 
@@ -83,14 +82,6 @@ const DeletedUserTombstoneSchema = z.strictObject({
 });
 
 type DeletedUserTombstone = z.infer<typeof DeletedUserTombstoneSchema>;
-
-function getPrivateContainer(): ContainerClient {
-  const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"];
-  if (!containerName) {
-    throw new Error("BLOB_PRIVATE_CONTAINER_NAME environment variable is not set");
-  }
-  return getBlobServiceClient().getContainerClient(containerName);
-}
 
 /**
  * Ensure-create a private blob (no overwrite) using `ifNoneMatch: "*"`.
@@ -621,7 +612,7 @@ async function bestEffortDeleteAuthArtifacts(
 ): Promise<void> {
   try {
     await getPrivateBlobClient(`auth/verification-state/${userId}.json`).deleteIfExists();
-    const container = getPrivateContainer();
+    const container = getContainerClient("private");
     for await (const item of container.listBlobsFlat({ prefix: "auth/tokens/" })) {
       await deleteTokenIfOwnedBy(item.name, userId, ctx, source);
     }

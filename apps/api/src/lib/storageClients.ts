@@ -3,6 +3,11 @@
 import { ManagedIdentityCredential } from "@azure/identity";
 import { BlobServiceClient } from "@azure/storage-blob";
 import { QueueClient } from "@azure/storage-queue";
+import { resolveBlobAdapterKind } from "./blobStore.js";
+import {
+  createInMemoryQueueSink,
+  resetInMemoryQueueStore,
+} from "./queueStoreMemory.js";
 
 type IdentityConfig = {
   readonly accountName: string;
@@ -63,6 +68,14 @@ export function getRuntimeQueueClient(queueName: string): QueueClient {
   const cached = runtimeQueueClients.get(queueName);
   if (cached) return cached;
 
+  if (resolveBlobAdapterKind() === "memory") {
+    const sink = createInMemoryQueueSink(
+      queueName,
+    ) as unknown as QueueClient;
+    runtimeQueueClients.set(queueName, sink);
+    return sink;
+  }
+
   const connectionString = process.env["AzureWebJobsStorage"];
   if (connectionString) {
     const client = new QueueClient(connectionString, queueName);
@@ -85,4 +98,5 @@ export function resetStorageClientSingletons(): void {
   blobServiceClient = null;
   runtimeQueueClients.clear();
   credentials.clear();
+  resetInMemoryQueueStore();
 }

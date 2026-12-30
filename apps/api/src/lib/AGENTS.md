@@ -27,13 +27,25 @@ don't re-read the source.
 
 ## blob.ts — clients + leases
 
+- **Adapter seam**: `blobStore.ts` is the deep storage port (`BlobStoreAdapter` →
+  `BlobContainerHandle` → `BlobClientHandle`/`BlobLeaseClientHandle`, plus the
+  Azure-compatible `BlobStoreError` shape 404/409/412). `blobStoreAzure.ts` wraps the real
+  SDK clients (returned unchanged so existing SDK prototype-spy tests still observe the
+  same calls); `blobStoreMemory.ts` implements the same contract in memory (bytes,
+  conditions/ETags, leases with lazy expiry, metadata lowercasing, list order, append,
+  copy). `blob.ts` selects the active adapter via `BLOB_STORAGE_ADAPTER`
+  (`azure` default; `memory` test-only and allowed only when `NODE_ENV=test`), owns all
+  container-name resolution/path guarding/lease retry rules, and exposes
+  `getContainerClient("public"|"private")` as the only raw-container entry.
+  `blobAdapterBoundary.test.ts` pins SDK runtime imports to `blobStoreAzure.ts` +
+  `storageClients.ts` and the exact eight raw-container seams.
 - `storageClients.ts` is the only application SDK-construction/authentication seam:
   `BLOB_CONNECTION_STRING` preserves local/Azurite behavior; deployed Azure uses the data-account
   pair `BLOB_STORAGE_ACCOUNT_NAME` + `STORAGE_UMI_CLIENT_ID` selects the Function UMI.
   This workload identity is distinct from the staging OIDC operator identity used by
-  scripts and deployment automation. Direct container helpers call
-  `getBlobServiceClient().getContainerClient(name)` so public/private names stay local to
-  their existing owners.
+  scripts and deployment automation. In memory mode `getRuntimeQueueClient` returns the
+  test-only producer-only sink from `queueStoreMemory.ts` (records base64 sends,
+  `createIfNotExists` no-op, throws on consumer operations).
 - `getBlobClient/getBlockBlobClient(path)` (public), `getPrivateBlobClient/...` (private).
   All four accessors call `assertSafeBlobPath(path)` first — the single choke point for
   every USER-INPUT-DERIVED path. Rules: non-empty path; every `/`-segment matches
@@ -63,7 +75,8 @@ don't re-read the source.
   transaction wraps its WHOLE attempt in it once instead of nesting per record.
   `...LeaseRenewing(...)` for long work → throws `LeaseRenewalFailedError` if renew fails.
 - `resetBlobSingletons()` / `resetQueueSingletons()` — **test-only**; clear their local
-  caches and the shared `storageClients.ts` caches so environment is re-read.
+  caches (including the adapter singleton, so memory mode yields a fresh empty store)
+  and the shared `storageClients.ts` caches/queue sink so environment is re-read.
 - Gotcha: release failure is telemetry-only; the fn's result/error wins.
 - `withRoundAndBriefLease` moved to `recordTransaction.ts` (#288); `blob.ts` no longer
   imports `roundPaths.js` and owns only the client, read/write, ensure-index and lease
@@ -127,11 +140,18 @@ don't re-read the source.
   `mutateRoundWithBriefOrRestore` and `mutatePureTrackEchoes` pass
   `compensableBrief`/`reconcile`; `mutateRoundWithBrief` passes neither. Route every brief
   edit / brief-complete / signature cross-blob RMW through it.
-- Contract test: `src/lib/__tests__/recordTransaction.test.ts`.
+- Contract test: `src/lib/__tests__/recordTransaction.test.ts`; the adapter-independent
+  parity cases (ensure-before-lease, held/released leases, byte-exact compensable restore,
+  HTTP conflict translation) run on both adapters via
+  `src/lib/__tests__/blobStore.contract.ts`.
+- **#361 item 6 design note**: the adapter seam sits BELOW the record. `TransactionRecord`
+  stays `{ path, container, lease?, ensure?, compensable? }` and `TransactionContext`
+  stays `leaseId(path)`/`write(path, fn)`; snapshot/restore/lease calls resolve through
+  the active adapter with no signature change.
 
 ## blobJson.ts — schema-validated JSON (the real read/write helpers live HERE, not blob.ts)
 
-- `readJson(client,schema,path)` — validates vs zod, throws `BlobShapeError`, emits
+- `readJson(client: BlobClientHandle, schema, path)` — validates vs zod, throws `BlobShapeError`, emits
   `blob.healed` when raw JSON healed on read.
 - `writeJson` / `writePrivateJson(path,schema,data,leaseId?,opts?)` — validate-first;
   `observe` logs bad shapes, `enforce` strips/rejects before delegating to `writeBlob`.

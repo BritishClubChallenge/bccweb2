@@ -65,10 +65,9 @@ jobs:
         run: npm run knip
 
   # ── 1. Tests ───────────────────────────────────────────────────────────────────
-  # Test entrypoints own a fresh in-memory Azurite via scripts/with-azurite.mjs
-  # (started when absent, reused when already running). Tests talk to it on
-  # 127.0.0.1:10000 (defaulted in apps/api/src/__tests__/helpers/setup.ts). Each
-  # API test file provisions its own per-file containers, so no seeding is needed.
+  # Test entrypoints own a fresh private in-memory Azurite via scripts/with-azurite.mjs
+  # on probed ports (never reusing :10000), for the emulator-selected API suites.
+  # Memory-selected suites run with no emulator at all via make test-memory.
   test:
     name: Tests
     runs-on: ubuntu-latest
@@ -94,6 +93,10 @@ jobs:
 
       - name: Run tests
         run: make test
+
+      # Memory-selected API suites: no Azurite/queue process running.
+      - name: Run in-memory API suite (no emulator)
+        run: make test-memory
 
       - name: Run fixture transaction tests
         run: npm run fixtures:test

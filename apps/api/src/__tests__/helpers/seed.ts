@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "crypto";
-import { BlockBlobClient } from "@azure/storage-blob";
 import type { User, UserIndex, Pilot, Club, ClubTeam, Site, Config, WingClass } from "@bccweb/types";
 import type { HttpResponseInit } from "@azure/functions";
 import type { AuthCredential } from "../../lib/authHelpers.js";
 import { signAccessToken } from "../../lib/authHelpers.js";
 import { getPublicContainer, getPrivateContainer } from "./azurite.js";
+import type { BlobContainerHandle } from "../../lib/blobStore.js";
 import { invoke, makeAuthRequest, makeRequest } from "./api.js";
 import { clearSentEmails, getLastVerificationUrl } from "./setup.js";
 
@@ -23,11 +23,11 @@ import "../../index.js";
 // docs/architecture/storage-and-queues.md aligned with this allowlist.
 
 async function writeJson<T>(
-  containerFn: () => import("@azure/storage-blob").ContainerClient,
+  containerFn: () => BlobContainerHandle,
   path: string,
   data: T,
 ): Promise<void> {
-  const client: BlockBlobClient = containerFn().getBlockBlobClient(path);
+  const client = containerFn().getBlockBlobClient(path);
   const content = JSON.stringify(data, null, 2);
   await client.upload(content, Buffer.byteLength(content), {
     blobHTTPHeaders: { blobContentType: "application/json" },
@@ -35,7 +35,7 @@ async function writeJson<T>(
 }
 
 export async function readJson<T>(
-  containerFn: () => import("@azure/storage-blob").ContainerClient,
+  containerFn: () => BlobContainerHandle,
   path: string,
 ): Promise<T | null> {
   const client = containerFn().getBlobClient(path);
@@ -53,7 +53,7 @@ export async function readJson<T>(
 }
 
 export async function blobExists(
-  containerFn: () => import("@azure/storage-blob").ContainerClient,
+  containerFn: () => BlobContainerHandle,
   path: string,
 ): Promise<boolean> {
   return containerFn().getBlobClient(path).exists();
