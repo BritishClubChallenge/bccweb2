@@ -29,6 +29,7 @@ import {
   makeUser,
 } from "./seed.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
+import { recomputeSeason } from "../../lib/recompute.js";
 
 export type BuiltRoundState = RoundStatus;
 
@@ -129,8 +130,15 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
     reject(`Unknown target round state: ${String(state)}`);
   }
 
+  const requestedTeams = spec.teams ?? [];
+  const maxTeams = spec.maxTeams ?? 8;
+  if (requestedTeams.length > maxTeams) {
+    reject(`Requested ${requestedTeams.length} teams exceeds maxTeams ${maxTeams}`);
+  }
+
   const signedReflectFlags: boolean[] = [];
-  for (const [teamIndex, team] of (spec.teams ?? []).entries()) {
+  const seenPilotIds = new Set<string>();
+  for (const [teamIndex, team] of requestedTeams.entries()) {
     const teamLabel = team.teamName ?? `team ${teamIndex + 1}`;
     if (team.captainPilot !== undefined && team.captainPlace !== undefined) {
       reject(`${teamLabel}: captainPilot and captainPlace are mutually exclusive`);
@@ -147,6 +155,13 @@ export function validateRoundSpec(spec: BuildRoundSpec): void {
         if (slot.reflect !== undefined) reject(`${label}: an Empty slot cannot reflect a signature`);
         if (slot.flight !== undefined) reject(`${label}: an Empty slot cannot have a flight`);
         continue;
+      }
+
+      if (slot.pilot !== undefined) {
+        if (seenPilotIds.has(slot.pilot.id)) {
+          reject(`${label}: pilot ${slot.pilot.id} is already seated in another slot`);
+        }
+        seenPilotIds.add(slot.pilot.id);
       }
 
       if (slot.unsnapshotted === true && state !== "Proposed" && state !== "Confirmed" && state !== "Cancelled") {
@@ -614,6 +629,9 @@ export async function buildRound(spec: BuildRoundSpec = {}): Promise<BuiltRound>
 
     if (state === "Complete") {
       await transition("complete", "completeRound");
+      // completeRound's post-response recompute is fire-and-forget; await the
+      // in-flight recompute so the fixture is quiescent before it returns.
+      await recomputeSeason(seasonYear);
     }
   }
 
@@ -635,17 +653,39 @@ export async function buildRound(spec: BuildRoundSpec = {}): Promise<BuiltRound>
       const persisted = persistedTeam.pilots.find(
         (candidate) => candidate.placeInTeam === slot.placeInTeam,
       );
+      if (!persisted) {
+        throw new Error(
+          `team ${team.teamName} place ${slot.placeInTeam}: persisted round is missing the slot`,
+        );
+      }
+      const expectedStatus = slot.pilot ? "Filled" : "Empty";
+      const expectedPilotId = slot.pilot?.id ?? null;
+      if (
+        persisted.placeInTeam !== slot.placeInTeam
+        || persisted.status !== expectedStatus
+        || persisted.pilotId !== expectedPilotId
+      ) {
+        throw new Error(
+          `team ${team.teamName} place ${slot.placeInTeam}: persisted slot `
+          + `(${persisted.status}, pilot ${persisted.pilotId ?? "null"}) does not match `
+          + `the requested slot (${expectedStatus}, pilot ${expectedPilotId ?? "null"})`,
+        );
+      }
+      if (slot.flightId !== undefined && persisted.flight?.id !== slot.flightId) {
+        throw new Error(
+          `team ${team.teamName} place ${slot.placeInTeam}: persisted flight does not match logged flight id`,
+        );
+      }
+      const flightId = slot.flightId ?? persisted.flight?.id;
       return {
-        placeInTeam: persisted?.placeInTeam ?? slot.placeInTeam,
-        status: persisted?.status ?? (slot.pilot ? "Filled" : "Empty"),
+        placeInTeam: persisted.placeInTeam,
+        status: persisted.status,
         pilot: slot.pilot,
-        pilotId: persisted?.pilotId ?? slot.pilot?.id ?? null,
+        pilotId: persisted.pilotId,
         ...(slot.pilotUser ? { pilotUser: slot.pilotUser } : {}),
         signed: slot.signed,
-        accountedFor: persisted?.accountedFor ?? false,
-        ...(slot.flightId ?? persisted?.flight?.id
-          ? { flightId: slot.flightId ?? persisted?.flight?.id }
-          : {}),
+        accountedFor: persisted.accountedFor,
+        ...(flightId !== undefined ? { flightId } : {}),
       };
     });
     return {

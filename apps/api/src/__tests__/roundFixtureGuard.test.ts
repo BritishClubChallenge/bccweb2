@@ -107,9 +107,11 @@ function relative(fullPath: string): string {
 }
 
 function literalRoundMatch(src: string): boolean {
-  if (/\b(?:const|let)\s+\w+\s*:\s*Round\s*=\s*\{/.test(src)) return true;
-  if (/\)\s*:\s*Round\s*=>\s*\(?\s*\{/.test(src)) return true;
-  const fn = /\)\s*:\s*Round\s*\{/g;
+  if (/\b(?:const|let|var)\s+\w+\s*:\s*Round\s*=\s*\{/.test(src)) return true;
+  if (/\b(?:const|let|var)\s+\w+\s*=\s*\{[\s\S]*?\}\s*(?:satisfies|as)\s+Round\b/.test(src)) return true;
+  if (/\breturn\s*\{[\s\S]*?\}\s*(?:satisfies|as)\s+Round\b/.test(src)) return true;
+  if (/\)\s*:\s*(?:Promise<)?Round>?\s*=>\s*\(?\s*\{/.test(src)) return true;
+  const fn = /\)\s*:\s*(?:Promise<)?Round>?\s*\{/g;
   for (const match of src.matchAll(fn)) {
     const open = match.index + match[0].lastIndexOf("{");
     let depth = 0;
@@ -209,6 +211,24 @@ function rawRoundWrites(src: string): RawRoundWrite[] {
     }
   }
   if (/\bpath\s*:\s*`[^`]*rounds\//.test(stripped)) assignedRound.add("seed.path");
+  const roundClients = new Set<string>();
+  for (const line of lines) {
+    const assignment = line.match(/\b(?:const|let)\s+(\w+)\s*=\s*(.+)$/);
+    if (!assignment) continue;
+    const rhs = assignment[2];
+    if (!/(?:getPrivateBlockBlobClient|getBlockBlobClient|getPrivateBlobClient|getBlobClient)/.test(rhs)) continue;
+    const argMatch = rhs.match(/\(([\s\S]*)\)/);
+    const arg = argMatch?.[1]?.trim() ?? "";
+    if (
+      arg.includes("rounds/")
+      || assignedRound.has(arg)
+      || arg === "roundPath"
+      || arg === "roundBlob"
+      || arg === "seed.path"
+    ) {
+      roundClients.add(assignment[1]);
+    }
+  }
   const hasBeforeLease = /\bbeforeLease\b/.test(stripped);
 
   // Function parameters that receive a rounds/ path from a call site.
@@ -268,9 +288,17 @@ function rawRoundWrites(src: string): RawRoundWrite[] {
     }
   }
 
-  // Direct block-blob client uploads to a rounds/ path.
+  // Direct block-blob client uploads to a rounds/ path, either inline or via a
+  // client variable assigned from a recognised round path.
   for (const match of stripped.matchAll(/(?:getPrivateBlockBlobClient|getBlockBlobClient|getPrivateContainer\(\)\.getBlockBlobClient|getPrivateBlobClient|getBlobClient)\s*\([^)]*rounds\/[^)]*\)[^;\n]*\.(?:upload|uploadData)\s*\(/g)) {
     hits.push({ line: stripped.slice(0, match.index).split("\n").length });
+  }
+  for (const client of roundClients) {
+    const escaped = client.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const clientPattern = new RegExp(`(?<![\\w.])${escaped}\\s*\\.(?:upload|uploadData)\\s*\\(`, "g");
+    for (const match of stripped.matchAll(clientPattern)) {
+      hits.push({ line: stripped.slice(0, match.index).split("\n").length });
+    }
   }
   return hits;
 }
@@ -285,6 +313,23 @@ function hasRawRoundMarker(src: string, callLine: number): boolean {
 }
 
 describe("round fixture guard", () => {
+  it("detects alternative literal Round forms and client-variable round writes", () => {
+    expect(literalRoundMatch(`const r = { id: "x" } satisfies Round;`)).toBe(true);
+    expect(literalRoundMatch(`const r = { id: "x" } as Round;`)).toBe(true);
+    expect(literalRoundMatch(`async function make(): Promise<Round> { return { id: "x" }; }`)).toBe(true);
+    expect(literalRoundMatch(`const make = (): Promise<Round> => ({ id: "x" });`)).toBe(true);
+    expect(literalRoundMatch(`function roundBody(res: HttpResponseInit): Round { return res.jsonBody; }`)).toBe(false);
+
+    const sample = [
+      "const roundPath = `rounds/${id}.json`;",
+      "async function save(path: string, r: unknown) { await writePrivateJson(path, r); }",
+      "save(roundPath, {});",
+      "const client = getPrivateBlockBlobClient(roundPath);",
+      "await client.uploadData(Buffer.from('x'));",
+    ].join("\n");
+    expect(rawRoundWrites(sample)).toHaveLength(2);
+  });
+
   it("literal Round fixtures exist only in the exact exemption allowlist", async () => {
     const files = (await listSourceFiles(API_SRC))
       .filter((file) => isTestSource(relative(file)))

@@ -16,6 +16,7 @@ import {
   makeClub,
   makePilot,
   privateBlobExists,
+  publicBlobExists,
   readPrivateJson,
   readPublicJson,
 } from "./helpers/seed.js";
@@ -67,6 +68,7 @@ describe("roundStateBuilder — six lifecycle states", () => {
     if (state === "Complete") {
       expect(round.isLocked).toBe(false);
       expect(round.scoring).toBeDefined();
+      expect(await publicBlobExists(`results/${built.seasonYear}.json`)).toBe(true);
     }
     if (state === "Cancelled") {
       expect(round.isLocked).toBe(false);
@@ -322,6 +324,17 @@ describe("roundStateBuilder — validateRoundSpec reachability", () => {
     ["captain both options", { state: "Proposed", teams: [{ slots: [{}], captainPilot: { id: "missing" } as never, captainPlace: 1 }] }],
     ["captainPlace empty", { state: "Proposed", teams: [{ slots: [{ empty: true }], captainPlace: 1 }] }],
     ["captainPlace out of range", { state: "Proposed", teams: [{ slots: [{}], captainPlace: 2 }] }],
+    ["more teams than maxTeams", { state: "Proposed", maxTeams: 1, teams: [{ slots: [] }, { slots: [] }] }],
+    [
+      "duplicate explicit pilot",
+      {
+        state: "Proposed",
+        teams: [
+          { slots: [{ pilot: { id: "duplicate-pilot" } as never }] },
+          { slots: [{ pilot: { id: "duplicate-pilot" } as never }] },
+        ],
+      },
+    ],
   ];
 
   it.each(unreachableCases)("rejects %s before writing", async (_name, spec) => {
@@ -337,6 +350,6 @@ describe("roundStateBuilder — validateRoundSpec reachability", () => {
         teams: [{ slots: [{ unsnapshotted: true }] }],
       }),
     ).rejects.toThrow(RoundSpecUnreachableError);
-    expect(await privateBlobExists(`seasons/${seasonYear}.json`)).toBe(false);
+    expect(await publicBlobExists(`seasons/${seasonYear}.json`)).toBe(false);
   });
 });

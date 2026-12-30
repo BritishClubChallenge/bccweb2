@@ -114,11 +114,17 @@ describe("completeRound — PILOTS_NOT_ACCOUNTED_FOR gate", () => {
     expect(res.status).toBe(200);
   });
 
-  it("E: unaccounted Filled slot still blocks -> 409", async () => {
+  it("E: noScore Filled slot still blocks when unaccounted -> 409", async () => {
     const built = await buildRound({
       state: "Locked",
       teams: [{ teamName: "Alpha", slots: [{}] }],
     });
+    const path = `rounds/${built.id}.json`;
+    const stored = await readPrivateJson<Round>(path);
+    if (!stored) throw new Error(`Round ${built.id} missing`);
+    stored.teams[0].pilots[0].noScore = true;
+    // raw round fixture: noScore content override for the unaccounted-slot gate
+    await writePrivateJson(path, stored);
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const res = await complete(built.id, user);

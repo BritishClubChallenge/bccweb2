@@ -88,9 +88,9 @@ export async function seedRegistrationRound(
     date: "2026-06-09",
     seasonYear: 2026,
     organisingClub: club,
-    ...(options.maxPilotsInTeam !== undefined
-      ? { config: { maxPilotsInTeam: options.maxPilotsInTeam } }
-      : {}),
+    config: {
+      maxPilotsInTeam: options.maxPilotsInTeam ?? Math.max(9, maxPlace),
+    },
     teams: [
       {
         club,
