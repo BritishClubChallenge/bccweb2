@@ -7,11 +7,7 @@ import type {
 } from "@bccweb/types";
 import { RoundSchema } from "@bccweb/schemas";
 
-import {
-  getPrivateBlobClient,
-  getPrivateBlockBlobClient,
-  withPrivateLease,
-} from "./blob.js";
+import { getPrivateBlobClient, withPrivateLease } from "./blob.js";
 import { readJson, writePrivateJson } from "./blobJson.js";
 import type { PureTrackRoundResult } from "./puretrack.js";
 import { withRoundAndBriefLease } from "./recordTransaction.js";
@@ -22,7 +18,6 @@ import {
   writeBrief,
 } from "./roundBrief.js";
 import { briefPath, roundPath } from "./roundPaths.js";
-import { getTelemetryClient } from "./telemetry.js";
 
 export type { SetPureTrackStatusOptions } from "./puretrackStatusTypes.js";
 
@@ -158,42 +153,33 @@ export async function mutatePureTrackEchoes(
 ): Promise<boolean> {
   const path = roundPath(roundId);
   const bPath = briefPath(roundId);
-  await ensureBriefPlaceholder(roundId);
 
-  return withRoundAndBriefLease(roundId, async (roundLeaseId, briefLeaseId) => {
-    const originalRound: Round = await readJson(
-      getPrivateBlobClient(path),
-      RoundSchema,
-      path,
-    );
-    const originalBrief: RoundBrief = await readBriefForLease(roundId);
-    const briefClient = getPrivateBlockBlobClient(bPath);
-    const originalBriefBytes = await briefClient.downloadToBuffer();
-    const round = structuredClone(originalRound);
-    const brief = structuredClone(originalBrief);
-    if (!(await mutation({ round, brief }))) return false;
+  return withRoundAndBriefLease(
+    roundId,
+    async (_roundLeaseId, _briefLeaseId, tx) => {
+      const originalRound: Round = await readJson(
+        getPrivateBlobClient(path),
+        RoundSchema,
+        path,
+      );
+      const originalBrief: RoundBrief = await readBriefForLease(roundId);
+      const round = structuredClone(originalRound);
+      const brief = structuredClone(originalBrief);
+      if (!(await mutation({ round, brief }))) return false;
 
-    await writeBrief(roundId, brief, briefLeaseId);
-    try {
-      await writePrivateJson(path, RoundSchema, round, roundLeaseId);
-    } catch (roundWriteError: unknown) {
-      await briefClient.upload(originalBriefBytes, originalBriefBytes.length, {
-        blobHTTPHeaders: { blobContentType: "application/json" },
-        conditions: { leaseId: briefLeaseId },
-      }).catch((rollbackError: unknown) => {
-        getTelemetryClient()?.trackEvent({
-          name: "puretrack.crossBlobReconcileRequired",
-          properties: {
-            roundId,
-            roundWriteError: errorName(roundWriteError),
-            rollbackError: errorName(rollbackError),
-          },
-        });
-      });
-      throw roundWriteError;
-    }
-    return true;
-  });
+      await tx.write(bPath, (leaseId) => writeBrief(roundId, brief, leaseId));
+      await tx.write(path, (leaseId) => writePrivateJson(path, RoundSchema, round, leaseId));
+      return true;
+    },
+    {
+      ensureBrief: () => ensureBriefPlaceholder(roundId),
+      compensableBrief: true,
+      reconcile: {
+        event: "puretrack.crossBlobReconcileRequired",
+        properties: { roundId },
+      },
+    },
+  );
 }
 
 export function clearPureTrackEchoes(round: Round, brief: RoundBrief): void {
@@ -257,8 +243,4 @@ function sanitizePureTrackError(error: string | undefined): string | undefined {
     return error;
   }
   return REDACTED_ERROR_TEXT;
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : "unknown";
 }
