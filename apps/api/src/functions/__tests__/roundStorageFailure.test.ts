@@ -17,7 +17,6 @@
  * the leased one (roundTransitions.ts, runRoundWrite), so arming the path
  * fails exactly that read.
  */
-import { randomUUID } from "node:crypto";
 import type { HttpResponseInit } from "@azure/functions";
 import type { Round, RoundStatus, User } from "@bccweb/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,12 +24,8 @@ import {
   invoke,
   makeAuthRequest,
 } from "../../__tests__/helpers/api.js";
-import {
-  makeRound,
-  makeUser,
-  readPrivateJson,
-  writePrivateJson,
-} from "../../__tests__/helpers/seed.js";
+import { makeUser } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 
 const control = vi.hoisted(() => ({ failPath: null as null | string }));
@@ -62,28 +57,12 @@ import "../roundsMutate.js";
 /** `requestId` is undefined under the test ctx, and toEqual ignores undefined. */
 const CAPITAL_500 = { error: "Internal Server Error", code: "INTERNAL" };
 
-/**
- * Seed a round parked at `status`. Forced by a direct blob write because
- * `makeRound` reaches its statuses through `transitionRound` (seed.ts:377) —
- * the very machinery under test. The eager brief already exists from
- * createRound.
- */
+/** Seed a round parked at `status` through the real transition handlers. */
 async function seedRoundAt(
   status: RoundStatus,
-  clubId = randomUUID(),
 ): Promise<{ round: Round; clubId: string }> {
-  const created = await makeRound({
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-  });
-  const round = await readPrivateJson<Round>(`rounds/${created.id}.json`);
-  if (!round) throw new Error(`Round ${created.id} missing`);
-  round.status = status;
-  // Production sets isLocked at Locked and nowhere else; a fixture that lied
-  // about it would be a trap for the next reader.
-  round.isLocked = status === "Locked";
-  await writePrivateJson(`rounds/${created.id}.json`, round);
-  return { round, clubId };
+  const built = await buildRound({ state: status, organisingClubName: "Test Club" });
+  return { round: built.round, clubId: built.club!.id };
 }
 
 beforeEach(() => {

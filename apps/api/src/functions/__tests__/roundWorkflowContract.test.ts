@@ -14,7 +14,6 @@
  *    says — checked by the exact 409 detail, never by `code === "CONFLICT"`
  *    alone (create/update also emit that code).
  */
-import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +24,7 @@ import {
   ROUND_WORKFLOW,
   ROUND_WORKFLOW_ACTIONS,
   type Round,
+  type RoundSummary,
   type RoundStatus,
   type RoundWorkflowAction,
   type User,
@@ -35,11 +35,12 @@ import {
   ROUND_WRITES,
   expectedStatusDetail,
 } from "../../lib/roundTransitions.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import {
-  makeRound,
   makeUser,
   readPrivateJson,
-  writePrivateJson,
+  readPublicJson,
 } from "../../__tests__/helpers/seed.js";
 import "../roundsMutate.js";
 
@@ -89,22 +90,10 @@ async function readRound(id: string): Promise<Round> {
   return round;
 }
 
-/**
- * Seed a round parked at `status`, forcing the status with a direct blob write
- * (the same approach as roundTransitionTable.test.ts — `makeRound` reaches
- * statuses through the very transition machinery under test, and its handlers
- * demand a full roster snapshot these fixtures deliberately skip).
- */
+/** Seed a round parked at `status` through the real transition handlers. */
 async function seedRoundAt(status: RoundStatus): Promise<Round> {
-  const created = await makeRound({
-    organisingClubId: randomUUID(),
-    organisingClubName: "Test Club",
-  });
-  const round = await readRound(created.id);
-  round.status = status;
-  round.isLocked = status === "Locked";
-  await writePrivateJson(`rounds/${created.id}.json`, round);
-  return created;
+  const built = await buildRound({ state: status });
+  return built.round;
 }
 
 function post(
@@ -190,18 +179,30 @@ describe("round workflow contract — status gates (issue 278)", () => {
       const { user } = await makeUser({ roles: ["Admin"] });
       const expectedDetail = expectedStatusDetail(ROUND_WORKFLOW[action].from, from);
 
-      const res = await post(user, ROUND_WRITES[action].endpoint, { id: round.id });
-
       if (legal) {
+        const res = await post(user, ROUND_WRITES[action].endpoint, { id: round.id });
         // The status gate must NOT fire. A legal cell may still fail a LATER gate
         // (BRIEF_REQUIRED, PURETRACK_IN_PROGRESS, missing signatures, a 500) —
         // its detail differs from the status gate's, so this is the precise check.
         expect(body(res).detail).not.toBe(expectedDetail);
       } else {
+        const roundBefore = await readRound(round.id);
+        const briefPath = `round-briefs/${round.id}.json`;
+        const briefBefore = await getPrivateContainer()
+          .getBlobClient(briefPath)
+          .downloadToBuffer();
+        const indexBefore = await readPublicJson<RoundSummary[]>("rounds.json");
+
+        const res = await post(user, ROUND_WRITES[action].endpoint, { id: round.id });
+
         expect(res.status).toBe(409);
         expect(body(res).code).toBe("CONFLICT");
         expect(body(res).detail).toBe(expectedDetail);
-        expect((await readRound(round.id)).status).toBe(from);
+        expect(await readRound(round.id)).toEqual(roundBefore);
+        expect(
+          await getPrivateContainer().getBlobClient(briefPath).downloadToBuffer(),
+        ).toEqual(briefBefore);
+        expect(await readPublicJson<RoundSummary[]>("rounds.json")).toEqual(indexBefore);
       }
     },
   );

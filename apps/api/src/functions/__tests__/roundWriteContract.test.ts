@@ -14,12 +14,12 @@ import {
 } from "../../__tests__/helpers/api.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
-  makeRound,
+  makeClub,
   makeUser,
   privateBlobExists,
   readPrivateJson,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { mutationRateLimit, resetAllBuckets } from "../../lib/rateLimit.js";
 import type { CallSiteCase } from "./issue8EvidenceHarness.js";
 import {
@@ -149,28 +149,14 @@ const PREAMBLE_TOKENS = [
 
 // ─── Fixtures and invocation ──────────────────────────────────────────────────
 
-/**
- * Seed a round parked at `status`. Forced by a direct blob write because
- * `makeRound` reaches its statuses through `transitionRound` (seed.ts:377) —
- * the very machinery under test. The eager brief already exists from
- * createRound.
- */
+/** Seed a round parked at `status` through the real transition handlers. */
 async function seedRoundAt(
   status: RoundStatus,
   clubId = randomUUID(),
 ): Promise<{ round: Round; clubId: string }> {
-  const created = await makeRound({
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-  });
-  const round = await readPrivateJson<Round>(`rounds/${created.id}.json`);
-  if (!round) throw new Error(`Round ${created.id} missing`);
-  round.status = status;
-  // Production sets isLocked at Locked and nowhere else; a fixture that lied
-  // about it would be a trap for the next reader.
-  round.isLocked = status === "Locked";
-  await writePrivateJson(`rounds/${created.id}.json`, round);
-  return { round, clubId };
+  const club = await makeClub({ id: clubId, name: "Test Club" });
+  const built = await buildRound({ state: status, organisingClub: club });
+  return { round: built.round, clubId };
 }
 
 async function bytes(path: string): Promise<Buffer> {
@@ -184,8 +170,8 @@ async function etag(path: string): Promise<string | undefined> {
 
 /**
  * Invoke a registered handler, clearing the limiter spy AFTER fixture setup:
- * makeRound/makeUser drive real handlers that charge the limiter
- * (seed.ts:347-359), so every limiter-once assertion goes through here.
+ * buildRound/makeUser drive real handlers that charge the limiter, so every
+ * limiter-once assertion goes through here.
  * Saturated-bucket cases instead call saturateOwnBucket and then
  * invokeEvidenceHandler directly, with no clear or reset in between.
  */
@@ -278,13 +264,13 @@ describe("round write executor behaviour (issue 277)", () => {
 
 describe("createRound responses (issue 277)", () => {
   it("unauthenticated -> 401 UNAUTHORIZED", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const res = await call("createRound", null, {
       method: "POST",
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
       },
     });
     expect(res.status).toBe(401);
@@ -292,14 +278,14 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Pilot -> 403 FORBIDDEN", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const { user } = await makeUser({ roles: ["Pilot"] });
     const res = await call("createRound", user, {
       method: "POST",
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
       },
     });
     expect(res.status).toBe(403);
@@ -307,14 +293,14 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("RoundsCoord with no club -> 403 FORBIDDEN with no detail", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: null });
     const res = await call("createRound", user, {
       method: "POST",
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
       },
     });
     expect(res.status).toBe(403);
@@ -322,7 +308,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("RoundsCoord of club A posting organisingClubId B -> 403 FORBIDDEN with no detail", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const clubA = randomUUID();
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: clubA });
     const res = await call("createRound", user, {
@@ -330,7 +316,7 @@ describe("createRound responses (issue 277)", () => {
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
         organisingClubId: randomUUID(),
       },
     });
@@ -339,7 +325,7 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("malformed JSON -> 500 GENERIC_500", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const { user } = await makeUser({ roles: ["Admin"] });
     const req = makeAuthRequest(user.id, user.email, { method: "POST" });
     req.json = () => Promise.reject(new SyntaxError("Unexpected token"));
@@ -351,14 +337,14 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Admin posting status: \"Locked\" -> 400 INVALID_STATUS", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await call("createRound", user, {
       method: "POST",
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
         status: "Locked",
       },
     });
@@ -371,14 +357,14 @@ describe("createRound responses (issue 277)", () => {
   });
 
   it("Admin valid create -> 201 and charges createRound/standard once", async () => {
-    const seeded = await makeRound();
+    const seeded = await buildRound();
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await call("createRound", user, {
       method: "POST",
       body: {
         date: "2026-06-01",
         siteId: seeded.site.id,
-        seasonYear: seeded.season.year,
+        seasonYear: seeded.seasonYear,
       },
     });
     expect(res.status).toBe(201);
@@ -423,19 +409,19 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 describe("createRound concurrent invocations stay isolated (issue 277)", () => {
   it("two interleaved creates each persist their OWN body, not the other's", async () => {
     // Two fixtures → two distinct existing sites (and the shared season year).
-    const fixtureA = await makeRound();
-    const fixtureB = await makeRound();
+    const fixtureA = await buildRound();
+    const fixtureB = await buildRound();
     const { user } = await makeUser({ roles: ["Admin"] });
 
     const bodyA = {
       date: "2026-06-01",
       siteId: fixtureA.site.id,
-      seasonYear: fixtureA.season.year,
+      seasonYear: fixtureA.seasonYear,
     };
     const bodyB = {
       date: "2026-07-02",
       siteId: fixtureB.site.id,
-      seasonYear: fixtureB.season.year,
+      seasonYear: fixtureB.seasonYear,
     };
 
     // Park A INSIDE the rate limiter — after its scope has assigned body=A but
