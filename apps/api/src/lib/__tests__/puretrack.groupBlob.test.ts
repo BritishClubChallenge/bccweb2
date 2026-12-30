@@ -103,7 +103,7 @@ describe("createPureTrackGroups — blob persistence", () => {
   });
 
   it("successful group creation writes blob with expected shape", async () => {
-    const { createPureTrackGroups } = await import("../puretrack.js");
+    const { createPureTrackGroups } = await import("../puretrackGroups.js");
     vi.spyOn(globalThis, "setTimeout").mockImplementation((cb: () => void) => {
       if (typeof cb === "function") cb();
       return 0 as never;
@@ -146,7 +146,7 @@ describe("createPureTrackGroups — blob persistence", () => {
   });
 
   it("failed PureTrack API call -> no blob written", async () => {
-    const { createPureTrackGroups } = await import("../puretrack.js");
+    const { createPureTrackGroups } = await import("../puretrackGroups.js");
 
     fetchMock
       .mockResolvedValueOnce(
@@ -166,7 +166,7 @@ describe("createPureTrackGroups — blob persistence", () => {
   });
 
   it("null pureTrackId pilots excluded from pilotIds[] but blob still written for the rest", async () => {
-    const { createPureTrackGroups } = await import("../puretrack.js");
+    const { createPureTrackGroups } = await import("../puretrackGroups.js");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(globalThis, "setTimeout").mockImplementation((cb: () => void) => {
       if (typeof cb === "function") cb();

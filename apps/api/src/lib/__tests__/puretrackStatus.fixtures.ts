@@ -7,7 +7,7 @@ import { BriefSchema, RoundSchema } from "@bccweb/schemas";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import { getPrivateBlobClient } from "../blob.js";
 import { readJson, writePrivateJson } from "../blobJson.js";
-import type { PureTrackRoundResult } from "../puretrack.js";
+import type { PureTrackRoundResult } from "../puretrackGroups.js";
 
 export const RESULT: PureTrackRoundResult = {
   roundGroupId: 100,

@@ -35,7 +35,7 @@ import {
   deleteGroups,
   listMyGroups,
   PureTrackDeleteError,
-} from "../lib/puretrack.js";
+} from "../lib/puretrackApi.js";
 import {
   acquirePureTrackMutationGuard,
   assertPureTrackGuardOwned,
