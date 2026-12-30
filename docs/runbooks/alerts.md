@@ -504,9 +504,9 @@ itself could not be fully verified:
 
 - `puretrack.crossBlobReconcileRequired` — a round/brief cross-blob write rolled back
   (e.g. during lock) but the compensating write may not have fully reconciled; emitted from
-  `apps/api/src/lib/puretrackStatus.ts` (PureTrack echo mutations such as unlock; no `operation`
-  property) and `apps/api/src/lib/roundRecord.ts` (the lock commit's brief rollback,
-  `operation: "lock"`).
+  `apps/api/src/lib/recordTransaction.ts` (the transaction primitive's compensating restore,
+  called by both the lock commit in `lib/roundRecord.ts` with `operation: "lock"` and the
+  PureTrack echo mutations in `lib/puretrackStatus.ts`, which carry no `operation` property).
 - `puretrack.orphanRecoveryRequired` — a PureTrack group was created upstream but the local
   record of it could not be confirmed/cleaned up (e.g. the delete-then-create replace step
   partially succeeded); emitted from `apps/api/src/lib/puretrackApi.ts`.
