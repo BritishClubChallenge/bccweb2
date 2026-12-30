@@ -2,49 +2,39 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { BlobLeaseClient } from "@azure/storage-blob";
-import type { Round, Team } from "@bccweb/types";
+import type { Round, RoundStatus, Team } from "@bccweb/types";
 import { vi } from "vitest";
 import { makeAuthRequest } from "../../__tests__/helpers/api.js";
-import {
-  makePilot,
-  makeRound,
-} from "../../__tests__/helpers/seed.js";
+import { makeClub } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 
 export async function seedRoundWithTeam(
   overrides: {
     readonly clubId?: string;
-    readonly captainPilotId?: string | null;
+    readonly captain?: boolean;
+    readonly status?: RoundStatus;
   } = {}
 ) {
-  const clubId = overrides.clubId ?? randomUUID();
-  const pilot = await makePilot({ clubId });
-  const team: Team = {
-    id: randomUUID(),
-    teamName: "Alpha",
-    club: { id: clubId, name: "Test Club" },
-    score: 0,
-    captainPilotId: overrides.captainPilotId ?? null,
-    pilots: [
+  const club = await makeClub({
+    id: overrides.clubId ?? randomUUID(),
+    name: "Test Club",
+  });
+  const built = await buildRound({
+    state: overrides.status ?? "Proposed",
+    organisingClub: club,
+    teams: [
       {
-        placeInTeam: 1,
-        pilotId: pilot.id,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        snapshot: null,
-        flight: null,
+        club,
+        teamName: "Alpha",
+        slots: [{}],
+        ...(overrides.captain === true ? { captainPlace: 1 } : {}),
       },
     ],
-  };
-  const round = await makeRound({
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-    teams: [team],
   });
-  return { round, team, pilot, clubId };
+  const team = built.round.teams[0];
+  const pilot = built.teams[0].slots[0].pilot;
+  if (!team || !pilot) throw new Error("seedRoundWithTeam: built round is missing team/pilot");
+  return { round: built.round, team, pilot, clubId: club.id };
 }
 
 export function randomForwardedFor(): string {

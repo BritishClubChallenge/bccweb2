@@ -1,17 +1,18 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import type { Round } from "@bccweb/types";
+import type { Club, Round } from "@bccweb/types";
 import { describe, expect, it } from "vitest";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
+  makeClub,
   makeConfig,
   makePilot,
-  makeRound,
   makeUser,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
   makeTeam,
@@ -41,15 +42,19 @@ describe("round self-registration endpoints", () => {
 
   it("pilot already in another round same date -> 409 DOUBLE_BOOKING with conflict detail", async () => {
     const ctx = await seedRegistrationRound();
-    const conflict = await makeRound({
+    const club = await readPrivateJson<Club>(`clubs/${ctx.clubId}.json`);
+    if (!club) throw new Error(`Club ${ctx.clubId} missing`);
+    const conflict = await buildRound({
+      state: "Confirmed",
       date: ctx.round.date,
       seasonYear: ctx.round.season.year,
-      organisingClubId: ctx.clubId,
-      organisingClubName: "Test Club",
+      organisingClub: club,
       teams: [
-        makeTeam(ctx.clubId, "Conflict", [
-          { placeInTeam: 1, pilotId: ctx.pilot.id },
-        ]),
+        {
+          club,
+          teamName: "Conflict",
+          slots: [{ pilot: ctx.pilot }],
+        },
       ],
     });
     const res = await register(ctx);
@@ -58,7 +63,7 @@ describe("round self-registration endpoints", () => {
       "DOUBLE_BOOKING"
     );
     expect((res.jsonBody as { detail: string }).detail).toContain(conflict.id);
-    expect((res.jsonBody as { detail: string }).detail).toContain(conflict.date);
+    expect((res.jsonBody as { detail: string }).detail).toContain(conflict.round.date);
   });
 
   it("pilot's profile missing required fields -> 422 PROFILE_INCOMPLETE", async () => {
@@ -163,36 +168,35 @@ describe("round self-registration endpoints", () => {
   it("pilot whose club is NOT the organiser can register into their own club's team -> 200", async () => {
     resetAllBuckets();
     await makeConfig({ maxPilotsInTeam: 3 });
-    const pilotClubId = randomUUID();
-    const hostClubId = randomUUID();
+    const pilotClub = await makeClub({ name: "Visitor Club" });
+    const hostClub = await makeClub({ name: "Host Club" });
     const pilot = await makePilot({
       firstName: "Cara",
       lastName: "Pilot",
-      clubId: pilotClubId,
+      clubId: pilotClub.id,
     });
     pilot.seasonClubs = [
-      { seasonYear: 2026, clubId: pilotClubId, clubName: "Visitor Club" },
+      { seasonYear: 2026, clubId: pilotClub.id, clubName: pilotClub.name },
     ];
     await writePrivateJson(`pilots/${pilot.id}.json`, pilot);
     const { user } = await makeUser({
       roles: ["Pilot"],
       pilotId: pilot.id,
-      clubId: pilotClubId,
+      clubId: pilotClub.id,
     });
-    const visitorTeam = makeTeam(pilotClubId, "Visitor Team");
-    const round = await makeRound({
+    const built = await buildRound({
+      state: "Confirmed",
       date: "2026-06-10",
-      status: "Confirmed",
       seasonYear: 2026,
-      organisingClubId: hostClubId,
-      organisingClubName: "Host Club",
-      teams: [visitorTeam],
+      organisingClub: hostClub,
+      teams: [{ club: pilotClub, teamName: "Visitor Team", slots: [] }],
     });
+    const visitorTeam = built.round.teams[0];
     const res = await invoke(
       "registerSelfForRound",
       makeAuthRequest(user.id, user.email, {
         method: "POST",
-        params: { roundId: round.id },
+        params: { roundId: built.id },
         body: { teamId: visitorTeam.id },
         headers: { "x-forwarded-for": `${randomUUID()}.test` },
       })
@@ -201,43 +205,41 @@ describe("round self-registration endpoints", () => {
     expect((res.jsonBody as { teamId: string; place: number }).teamId).toBe(
       visitorTeam.id
     );
-    const saved = await readPrivateJson<Round>(`rounds/${round.id}.json`);
+    const saved = await readPrivateJson<Round>(`rounds/${built.id}.json`);
     expect(saved?.teams[0].pilots[0]?.pilotId).toBe(pilot.id);
   });
 
   it("pilot's club has no team in the round -> 409 NO_TEAM_FOR_CLUB", async () => {
     resetAllBuckets();
     await makeConfig({ maxPilotsInTeam: 3 });
-    const pilotClubId = randomUUID();
-    const hostClubId = randomUUID();
+    const pilotClub = await makeClub({ name: "Lonely Club" });
+    const hostClub = await makeClub({ name: "Host Club" });
     const pilot = await makePilot({
       firstName: "Dee",
       lastName: "Pilot",
-      clubId: pilotClubId,
+      clubId: pilotClub.id,
     });
     pilot.seasonClubs = [
-      { seasonYear: 2026, clubId: pilotClubId, clubName: "Lonely Club" },
+      { seasonYear: 2026, clubId: pilotClub.id, clubName: pilotClub.name },
     ];
     await writePrivateJson(`pilots/${pilot.id}.json`, pilot);
     const { user } = await makeUser({
       roles: ["Pilot"],
       pilotId: pilot.id,
-      clubId: pilotClubId,
+      clubId: pilotClub.id,
     });
-    const hostTeam = makeTeam(hostClubId, "Host Team");
-    const round = await makeRound({
+    const built = await buildRound({
+      state: "Confirmed",
       date: "2026-06-11",
-      status: "Confirmed",
       seasonYear: 2026,
-      organisingClubId: hostClubId,
-      organisingClubName: "Host Club",
-      teams: [hostTeam],
+      organisingClub: hostClub,
+      teams: [{ club: hostClub, teamName: "Host Team", slots: [] }],
     });
     const res = await invoke(
       "registerSelfForRound",
       makeAuthRequest(user.id, user.email, {
         method: "POST",
-        params: { roundId: round.id },
+        params: { roundId: built.id },
         body: {},
         headers: { "x-forwarded-for": `${randomUUID()}.test` },
       })

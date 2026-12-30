@@ -5,17 +5,17 @@ import type { Pilot, Round } from "@bccweb/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
+  makeClub,
   makeConfig,
   makePilot,
-  makeRound,
   makeUser,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
   failRoundLeaseOnce,
-  makeTeam,
   register,
   seedRegistrationRound,
   trackRoundLeaseAttempts,
@@ -64,17 +64,19 @@ describe("round self-registration lease handling", () => {
 
   it("25 distinct pilots register concurrently exactly once", async () => {
     resetAllBuckets();
-    const clubId = randomUUID();
     await makeConfig({ maxPilotsInTeam: 25 });
-    const team = makeTeam(clubId, "Concurrent Team");
-    const round = await makeRound({
+    const club = await makeClub({ name: "Test Club" });
+    const clubId = club.id;
+    const built = await buildRound({
+      state: "Confirmed",
       date: "2026-08-20",
-      status: "Confirmed",
       seasonYear: 2026,
-      organisingClubId: clubId,
-      organisingClubName: "Test Club",
-      teams: [team],
+      organisingClub: club,
+      config: { maxPilotsInTeam: 25 },
+      teams: [{ club, teamName: "Concurrent Team", slots: [] }],
     });
+    const team = built.round.teams[0];
+    const round = built.round;
     const registrations: Array<{
       pilot: Pilot;
       userId: string;

@@ -1,25 +1,20 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { BlobClient } from "@azure/storage-blob";
 import type {
-  Pilot,
   Round,
   RoundBrief,
   Season,
   SeasonResults,
   Signature,
-  SignToFlyWording,
 } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke, invokeQueue, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import { getPrivateContainer, getPublicContainer } from "../../__tests__/helpers/azurite.js";
 import {
-  makeClub,
-  makeClubTeam,
+  ensureSignToFlyWording,
   makeConfig,
-  makePilot,
-  makeSite,
   makeUser,
   privateBlobExists,
   publicBlobExists,
@@ -28,8 +23,8 @@ import {
   writePrivateJson,
   writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound, type BuildSlotSpec } from "../../__tests__/helpers/roundStateBuilder.js";
 import { signaturePath } from "../../lib/signTofly/ledger.js";
-import { writeSignature } from "../../lib/signTofly/ledger.js";
 import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import * as pureTrack from "../../lib/puretrack.js";
 
@@ -229,6 +224,7 @@ describe("round lifecycle integration", () => {
       racing.teams[0].pilots[0].noScore = true;
       racing.teams[0].pilots[0].flight = null;
       racing.teams[0].pilots[0].pilotPoints = 0;
+      // raw round fixture: mid-flight racing no-score edit between pre-read and lease
       await writePrivateJson(path, racing);
     };
 
@@ -266,6 +262,7 @@ describe("round lifecycle integration", () => {
     const path = `rounds/${ctx.roundId}.json`;
     const locked = (await readPrivateJson<Round>(path))!;
     locked.teams[0].pilots[0].accountedFor = false;
+    // raw round fixture: unswept accounted-for slot to prove the gate precedes config reads
     await writePrivateJson(path, locked);
     // Config reads fail — so a 500 here would mean the gate ran too late.
     blobJsonHook.configReadError = Object.assign(new Error("transient config read failure"), {
@@ -373,6 +370,7 @@ describe("round lifecycle integration", () => {
   });
 
   it("updateRound clears stale flight date validation after unlock while preserving signature and override", async () => {
+    vi.mocked(enqueuePureTrackGroupJob).mockRejectedValueOnce(new Error("queue unavailable"));
     const ctx = await seedLockedScorableRound();
     const path = `rounds/${ctx.roundId}.json`;
     const locked = (await readPrivateJson<Round>(path))!;
@@ -380,6 +378,7 @@ describe("round lifecycle integration", () => {
     if (!flight) throw new Error("Expected seeded flight");
     flight.validation = { signature: "invalid", date: "valid", overridden: true };
     flight.sanityFlags = ["IGC_DATE_MISMATCH", "GPS_SPIKE"];
+    // raw round fixture: flight IGC date-validation content (logFlight has no validation fields)
     await writePrivateJson(path, locked);
     await expect(unlockRound(ctx)).resolves.toMatchObject({ status: 200 });
 
@@ -396,6 +395,7 @@ describe("round lifecycle integration", () => {
   });
 
   it("updateRound rescores a Confirmed round to zero after unlock when clearing stale flight date validation", async () => {
+    vi.mocked(enqueuePureTrackGroupJob).mockRejectedValueOnce(new Error("queue unavailable"));
     const ctx = await seedLockedScorableRound();
     await expect(unlockRound(ctx)).resolves.toMatchObject({ status: 200 });
     await makeConfig({ flightDateValidationEnabled: true });
@@ -425,6 +425,7 @@ describe("round lifecycle integration", () => {
       },
     });
     team.score = 200;
+    // raw round fixture: second flight and stale date-validation content for the unlock rescore
     await writePrivateJson(path, round);
 
     const res = await updateRoundMeta(ctx, { date: `${ctx.year}-06-10` });
@@ -630,47 +631,48 @@ interface LifecycleContext {
 }
 
 async function seedCreatedRoundViaHandlers(): Promise<LifecycleContext> {
-  const base = await seedBaseEntities();
-  const createRes = await invoke("createRound", makeAuthRequest(base.adminUserId, base.adminEmail, {
-    method: "POST",
-    body: {
-      date: `${base.year}-06-09`,
-      siteId: base.siteId,
-      seasonYear: base.year,
-      organisingClubId: base.clubId,
-      briefingTime: "10:00",
-      landByTime: "18:00",
-      checkInByTime: "19:00",
+  const built = await buildRound({
+    state: "Proposed",
+    organisingClubName: "Test Club",
+    siteName: "Milk Hill",
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
+    config: {
+      wingFactors: {
+        "EN A": 1,
+        "EN B": 1,
+        "EN C": 1,
+        "EN C 2-liner": 1,
+        "EN D": 1,
+        "EN D 2-liner": 1,
+      },
     },
-  }));
-  expect(createRes.status).toBe(201);
-  const roundId = (createRes.jsonBody as Round).id;
+    teams: [{ teamName: "Alpha", clubName: "Test Club", slots: [{}] }],
+  });
+  await ensureSignToFlyWording();
+  return lifecycleContextFromBuilt(built);
+}
 
-  const addTeamRes = await invoke("addTeam", makeAuthRequest(base.adminUserId, base.adminEmail, {
-    method: "POST",
-    params: { id: roundId },
-    body: { clubId: base.clubId, teamName: "Alpha" },
-  }));
-  expect(addTeamRes.status).toBe(200);
-  const teamId = ((addTeamRes.jsonBody as Round).teams[0]).id;
-
-  const addPilotRes = await invoke("addPilot", makeAuthRequest(base.adminUserId, base.adminEmail, {
-    method: "POST",
-    params: { id: roundId, teamId },
-    body: { pilotId: base.pilotId, isScoring: true },
-  }));
-  expect(addPilotRes.status).toBe(200);
-
-  // Filled slots need a snapshot to pass brief-complete's roster gate.
-  const created = (await readPrivateJson<Round>(`rounds/${roundId}.json`))!;
-  for (const team of created.teams) {
-    for (const slot of team.pilots) {
-      if (slot.status === "Filled" && slot.pilotId) slot.snapshot = { wingClass: "EN B", pilotRating: "Pilot" };
-    }
+function lifecycleContextFromBuilt(built: Awaited<ReturnType<typeof buildRound>>): LifecycleContext {
+  const team = built.round.teams[0];
+  const slot = team?.pilots[0];
+  const slotUser = built.teams[0]?.slots[0]?.pilotUser;
+  if (!team || !slot?.pilotId || !slotUser || !built.club) {
+    throw new Error("lifecycle fixture: built round is missing its team/pilot/user");
   }
-  await writePrivateJson(`rounds/${roundId}.json`, created);
-
-  return { ...base, roundId, teamId };
+  return {
+    year: built.seasonYear,
+    roundId: built.id,
+    teamId: team.id,
+    clubId: built.club.id,
+    siteId: built.site.id,
+    pilotId: slot.pilotId,
+    adminUserId: built.admin.id,
+    adminEmail: built.admin.email,
+    pilotUserId: slotUser.id,
+    pilotEmail: slotUser.email,
+  };
 }
 
 async function seedLifecycleRound(opts: {
@@ -681,154 +683,42 @@ async function seedLifecycleRound(opts: {
   complete?: boolean;
   preSign?: boolean;
 } = {}): Promise<LifecycleContext> {
-  const base = await seedBaseEntities({ pilotPureTrackId: opts.pilotPureTrackId });
-  const teamId = randomUUID();
-  const roundId = randomUUID();
   const status = opts.complete ? "Complete" : opts.status ?? "BriefComplete";
-  const round: Round = {
-    id: roundId,
-    date: `${base.year}-06-09`,
-    status,
-    isLocked: opts.isLocked ?? status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: base.siteId, name: "Milk Hill", parkingW3W: "filled.count.soap", briefingW3W: "brief.count.soap", takeOffW3W: "takeoff.count.soap" },
-    organisingClub: { id: base.clubId, name: "Test Club" },
-    season: { year: base.year },
-    teams: [{
-      id: teamId,
-      teamName: "Alpha",
-      club: { id: base.clubId, name: "Test Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: 1,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: status === "Complete" || status === "Locked",
-        signToFly: status === "Complete" || status === "Locked",
-        noScore: false,
-        pilotPoints: opts.complete ? opts.flightDistance ?? 42 : 0,
-        pilotId: base.pilotId,
-        snapshot: status === "Locked" || status === "Complete" ? { wingClass: "EN B", pilotRating: "Pilot" } : null,
-        flight: status === "Locked" || status === "Complete" ? {
-          id: randomUUID(),
-          distance: opts.flightDistance ?? 42,
-          scoringType: "XC",
-          score: 0,
-          wingFactor: 1,
-          isManualLog: false,
-        } : null,
-      }],
-    }],
+  const slotSpec: BuildSlotSpec = {
+    ...(status === "Locked" ? { accountedFor: true } : {}),
+    ...(status === "Locked" || status === "Complete"
+      ? { flight: { distance: opts.flightDistance ?? 42, scoringType: "XC" as const } }
+      : {}),
+    ...(opts.preSign === true ? { signed: true } : {}),
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await writePublicJson(`seasons/${base.year}.json`, {
-    id: `season-${base.year}`,
-    year: base.year,
-    active: true,
-    rounds: [roundId],
-    leagueTable: [],
-  } satisfies Season);
-  await writePublicJson("rounds.json", [{
-    id: roundId,
-    date: round.date,
-    siteId: base.siteId,
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
     siteName: "Milk Hill",
-    status: round.status,
-    seasonYear: base.year,
-  }]);
-  // Opt-in pre-sign for tests that invoke lockRound directly without first
-  // calling signOwnSlot (double-lock race, PureTrack-enqueue-failure). The
-  // default path is unchanged so signOwnSlot's 201/200 contract still holds.
-  if (opts.preSign === true) {
-    for (const team of round.teams) {
-      for (const slot of team.pilots) {
-        if (slot.status !== "Filled" || !slot.pilotId) continue;
-        await writeSignature({
-          id: randomUUID(),
-          roundId,
-          teamId: team.id,
-          place: slot.placeInTeam,
-          pilotId: slot.pilotId,
-          userId: base.adminUserId,
-          signedAt: new Date().toISOString(),
-          briefVersion: 1,
-          briefHash: "lifecycle-fixture-seed-hash",
-          wordingVersion: 1,
-          wordingHash: "lifecycle-fixture-wording-hash",
-          ip: "203.0.113.5",
-          userAgent: "lifecycle-fixture",
-          source: "pilot-self",
-        });
-      }
-    }
-  }
-  return { ...base, roundId, teamId };
-}
-
-async function seedBaseEntities(opts: { pilotPureTrackId?: number } = {}) {
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-  const club = await makeClub({ id: randomUUID(), name: "Test Club" });
-  await makeClubTeam({ clubId: club.id, clubName: club.name, seasonYear: year, teamName: "Alpha" });
-  const site = await makeSite({ id: randomUUID(), name: "Milk Hill", clubId: club.id });
-  await writePublicJson(`seasons/${year}.json`, { id: `season-${year}`, year, active: true, rounds: [], leagueTable: [] } satisfies Season);
-  await makeConfig({
-    wingFactors: {
-      "EN A": 1,
-      "EN B": 1,
-      "EN C": 1,
-      "EN C 2-liner": 1,
-      "EN D": 1,
-      "EN D 2-liner": 1,
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
+    config: {
+      wingFactors: {
+        "EN A": 1,
+        "EN B": 1,
+        "EN C": 1,
+        "EN C 2-liner": 1,
+        "EN D": 1,
+        "EN D 2-liner": 1,
+      },
     },
+    teams: [{ teamName: "Alpha", clubName: "Test Club", slots: [slotSpec] }],
   });
-  const pilot = await makePilot({ id: randomUUID(), firstName: "Lifecycle", lastName: "Pilot", clubId: club.id });
-  const patchedPilot: Pilot = {
-    ...pilot,
-    pureTrackId: opts.pilotPureTrackId ?? 1234,
-    bhpaNumber: 123456,
-    helmetColour: "white",
-    harnessType: "pod",
-    harnessColour: "black",
-    wingManufacturer: { id: randomUUID(), name: "Ozone" },
-    wingModel: "Delta",
-    wingColours: "blue",
-    emergencyContactName: "Emergency Contact",
-    emergencyPhoneNumber: "07123456789",
-    medicalInfo: "none",
-    person: { ...pilot.person, phoneNumber: "07999111222" },
-  };
-  await writePrivateJson(`pilots/${pilot.id}.json`, patchedPilot);
-  await writePublicJson("pilots.json", [{ id: pilot.id, name: pilot.person.fullName, bhpaNumber: 123456, pureTrackId: patchedPilot.pureTrackId }]);
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId: club.id });
-  const { user: pilotUser } = await makeUser({ roles: ["Pilot"], pilotId: pilot.id, clubId: club.id });
-  await seedWording();
-  return {
-    year,
-    clubId: club.id,
-    siteId: site.id,
-    pilotId: pilot.id,
-    adminUserId: admin.id,
-    adminEmail: admin.email,
-    pilotUserId: pilotUser.id,
-    pilotEmail: pilotUser.email,
-  };
+  await ensureSignToFlyWording();
+  if (status === "Complete") {
+    await waitForPublicBlob(`results/${built.seasonYear}.json`);
+  }
+  return lifecycleContextFromBuilt(built);
 }
 
 async function seedLockedScorableRound(opts: { complete?: boolean } = {}): Promise<LifecycleContext> {
   return seedLifecycleRound({ status: opts.complete ? "Complete" : "Locked", isLocked: !opts.complete, complete: opts.complete, flightDistance: 42 });
-}
-
-async function seedWording(): Promise<void> {
-  const markdown = "Sign to fly wording";
-  await writePrivateJson("sign-to-fly/wording/1.json", {
-    version: 1,
-    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
-    markdown,
-    createdAt: new Date().toISOString(),
-    createdBy: "vitest",
-  } satisfies SignToFlyWording);
-  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
 }
 
 async function seedBrief(ctx: LifecycleContext, overrides: Partial<RoundBrief> = {}): Promise<void> {
