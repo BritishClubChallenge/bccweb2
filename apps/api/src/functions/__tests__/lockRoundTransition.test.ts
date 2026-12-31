@@ -240,7 +240,7 @@ const INTERNAL_500 = { error: "Internal Server Error", code: "INTERNAL" };
 const BRIEF_REQUIRED = {
   error: "Conflict",
   code: "BRIEF_REQUIRED",
-  detail: "A frozen brief must exist before locking — reopen and re-complete the round",
+  detail: "A round brief is required for this step — create or complete the brief before retrying",
 };
 const HASH_MISMATCH = {
   error: "Conflict",

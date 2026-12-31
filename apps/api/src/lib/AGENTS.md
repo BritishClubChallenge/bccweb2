@@ -293,9 +293,9 @@ don't re-read the source.
   brief-complete dryRun passes clones. `mergeBriefForLock(round, existing)` refreshes only
   the non-material parts of the frozen brief (roster + echoes) and re-imposes every
   `MATERIAL_BRIEF_FIELDS` field by name so `computeBriefHash(result) === existing.hash`.
-- `BRIEF_REQUIRED_MESSAGE` is the one canonical required-brief detail (the lock's pinned
-  text), used by `requireBriefForFreeze` (brief-complete/lock) and `requireFrozenBrief`
-  (signing, which also rejects a hash mismatch with `BRIEF_HASH_MISMATCH_MESSAGE` —
+- `BRIEF_REQUIRED_MESSAGE` is the one canonical required-brief detail, used by
+  `requireBriefForFreeze` (brief-complete/lock) and `requireFrozenBrief` (signing, which
+  also rejects a hash mismatch with `BRIEF_HASH_MISMATCH_MESSAGE` —
   deliberately distinct from the lock's own mismatch detail). `assertFrozenBriefIntact`
   throws the lock's 409 `BRIEF_HASH_MISMATCH` and emits the
   `brief.lockHashMismatch` trace with `{ roundId }`; `isFrozenBriefIntact` is its boolean
