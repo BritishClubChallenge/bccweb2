@@ -56,8 +56,8 @@ afterEach(() => {
   telemetry.trackTrace.mockClear();
 });
 
-const LOCK_BRIEF_REQUIRED =
-  "A frozen brief must exist before locking — reopen and re-complete the round";
+const BRIEF_REQUIRED_DETAIL =
+  "A round brief is required for this step — create or complete the brief before retrying";
 const LOCK_HASH_MISMATCH =
   "Brief material no longer matches its frozen sign-to-fly hash — reopen and re-complete the round before locking";
 
@@ -217,12 +217,12 @@ describe("round brief reads", () => {
 });
 
 describe("required / frozen brief rejections", () => {
-  test("requireBriefForFreeze rejects a missing brief with the canonical BRIEF_REQUIRED detail", () => {
-    expect(BRIEF_REQUIRED_MESSAGE).toBe(LOCK_BRIEF_REQUIRED);
+  test("requireBriefForFreeze rejects a missing brief with the shared BRIEF_REQUIRED detail", () => {
+    expect(BRIEF_REQUIRED_MESSAGE).toBe(BRIEF_REQUIRED_DETAIL);
     const err = expectHttpError(() => requireBriefForFreeze(null));
     expect(err.status).toBe(409);
     expect(err.code).toBe("BRIEF_REQUIRED");
-    expect(err.detail).toBe(LOCK_BRIEF_REQUIRED);
+    expect(err.detail).toBe(BRIEF_REQUIRED_DETAIL);
   });
 
   test("requireBriefForFreeze passes an unfrozen brief through", () => {
@@ -235,7 +235,7 @@ describe("required / frozen brief rejections", () => {
       const err = expectHttpError(() => requireFrozenBrief(brief));
       expect(err.status).toBe(409);
       expect(err.code).toBe("BRIEF_REQUIRED");
-      expect(err.detail).toBe(LOCK_BRIEF_REQUIRED);
+      expect(err.detail).toBe(BRIEF_REQUIRED_DETAIL);
     }
   });
 

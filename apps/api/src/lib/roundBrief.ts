@@ -50,7 +50,7 @@ export { MATERIAL_BRIEF_FIELDS };
 
 /** The canonical detail for every path that requires a brief (B1/B2). */
 export const BRIEF_REQUIRED_MESSAGE =
-  "A frozen brief must exist before locking — reopen and re-complete the round";
+  "A round brief is required for this step — create or complete the brief before retrying";
 
 /** Signing's hash-mismatch detail — deliberately distinct from the lock's (B4). */
 export const BRIEF_HASH_MISMATCH_MESSAGE =
