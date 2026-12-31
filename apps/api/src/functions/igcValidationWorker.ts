@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
-import { ConfigSchema, IgcValidationJobSchema, RoundSchema } from "@bccweb/schemas";
+import { IgcValidationJobSchema, RoundSchema } from "@bccweb/schemas";
 import type { Flight, FlightValidation, IgcValidationJob, Round } from "@bccweb/types";
 
 import { getPrivateBlobClient } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
+import { readConfig } from "../lib/configRecord.js";
 import { validateIgcSignature } from "../lib/faiVali.js";
 import { findSlot, streamToBuffer } from "../lib/flightHelpers.js";
 import { isNotFound } from "../lib/http.js";
@@ -75,15 +75,6 @@ function matchingFlight(round: Round, job: IgcValidationJob): Flight | null {
     : null;
 }
 
-async function loadConfig() {
-  try {
-    return await readJson(getPrivateBlobClient("config.json"), ConfigSchema, "config.json");
-  } catch (error: unknown) {
-    if (!isNotFound(error)) throw error;
-    return ConfigSchema.parse({});
-  }
-}
-
 async function readIgc(path: string): Promise<Buffer> {
   const response = await getPrivateBlobClient(path).download();
   const stream = response.readableStreamBody;
@@ -125,7 +116,7 @@ async function createValidationResult(
       }
       const terminal = terminalResult(currentFlight);
       if (terminal !== null) return { kind: "result", validation: terminal };
-      const config = await loadConfig();
+      const config = await readConfig();
       let result: FlightValidation;
       if (config.flightSignatureValidationEnabled) {
         assertFaiValiTimeoutWithinGuard();
@@ -188,7 +179,7 @@ async function applyValidationResult(
           validationAttemptId: job.validationAttemptId,
           checkedAt: alreadyTerminal ? leased.checkedAt : new Date().toISOString(),
         };
-        const config = await loadConfig();
+        const config = await readConfig();
         const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
         replaceRoundContents(raw, scored);
@@ -294,7 +285,7 @@ export async function igcValidationPoison(message: unknown): Promise<void> {
           signature: "unverified",
           faiStatus: "WORKER_FAILED",
         };
-        const config = await loadConfig();
+        const config = await readConfig();
         const { round: scored, derivation } = scoreRoundEnforcingValidation(round, config);
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
         replaceRoundContents(raw, scored);

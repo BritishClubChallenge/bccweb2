@@ -9,6 +9,8 @@ import {
   makeConfig,
   makePilot,
   makeUser,
+  readPrivateJson,
+  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
@@ -64,6 +66,32 @@ describe("POST /api/rounds/{id}/teams/{teamId}/pilots — positional eligibility
     const overflowRes = await addPilot(user, round, team, overflow.id);
     expect(overflowRes.status).toBe(409);
     expect((overflowRes.jsonBody as { code: string }).code).toBe("TEAM_FULL");
+  });
+
+  it("fails loudly when config is malformed instead of defaulting team caps", async () => {
+    resetAllBuckets();
+    const clubId = randomUUID();
+    const club = await makeClub({ id: clubId, name: "Test Club" });
+    const built = await buildRound({
+      state: "Proposed",
+      organisingClub: club,
+      teams: [{ club, teamName: "Alpha", slots: [] }],
+    });
+    const round = built.round;
+    const team = built.round.teams[0];
+    const { user } = await makeUser({ roles: ["Admin"] });
+    const pilot = await makePilot({ firstName: "Config", clubId });
+    await writePrivateJson("config.json", { wingFactors: [] });
+
+    const res = await addPilot(user, round, team, pilot.id);
+
+    expect(res.status).toBe(500);
+    expect(res.jsonBody).toMatchObject({
+      error: "DATA_SHAPE_INVALID",
+      path: "config.json",
+    });
+    const stored = (await readPrivateJson<Round>(`rounds/${round.id}.json`))!;
+    expect(stored.teams[0].pilots).toHaveLength(0);
   });
 });
 

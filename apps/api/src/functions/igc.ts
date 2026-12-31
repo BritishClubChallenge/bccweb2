@@ -35,11 +35,11 @@ import {
   unauthorizedResponse,
   forbiddenResponse,
 } from "../lib/auth.js";
+import { readConfig } from "../lib/configRecord.js";
 import { HttpError, isNotFound, withErrorHandler } from "../lib/http.js";
 import { scoreIgc } from "../lib/igcScoring.js";
 import {
   findSlot,
-  loadConfig,
   resolveExpectedPilotName,
   streamToBuffer,
 } from "../lib/flightHelpers.js";
@@ -158,7 +158,7 @@ async function uploadIgc(
   }
 
   const expectedPilotName = await resolveExpectedPilotName(slot.pilotId);
-  const config = await loadConfig();
+  const config = await readConfig();
   if (
     config.flightSignatureValidationEnabled &&
     buffer.length > FAI_SIGNATURE_VALIDATION_MAX_BYTES
@@ -248,7 +248,7 @@ async function uploadIgc(
           "Round date changed during IGC scoring; retry the upload",
         );
       }
-      const currentConfig = await loadConfig();
+      const currentConfig = await readConfig();
       if (
         currentConfig.flightSignatureValidationEnabled !==
           config.flightSignatureValidationEnabled ||
@@ -440,7 +440,7 @@ async function revalidateIgc(
   const round = await readRound(id);
   if (!canRemediateSlotIgc(caller, round)) return forbiddenResponse();
 
-  const config = await loadConfig();
+  const config = await readConfig();
   if (!config.flightSignatureValidationEnabled) {
     throw new HttpError(
       409,
@@ -496,7 +496,7 @@ async function revalidateIgc(
       };
       const { round: scored, derivation } = scoreRoundEnforcingValidation(
         current,
-        await loadConfig(),
+        await readConfig(),
       );
       scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
       Object.assign(current, scored);
@@ -544,7 +544,7 @@ async function revalidateIgc(
         };
         const { round: scored, derivation } = scoreRoundEnforcingValidation(
           current,
-          await loadConfig(),
+          await readConfig(),
         );
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
         Object.assign(current, scored);
@@ -623,7 +623,7 @@ async function allowIgc(
     }
     const { round: scored, derivation } = scoreRoundEnforcingValidation(
       current,
-      await loadConfig(),
+      await readConfig(),
     );
     scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
     Object.assign(current, scored);

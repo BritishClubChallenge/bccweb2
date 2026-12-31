@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import type {
-  Config,
   Round,
   RoundSummary,
   Season,
@@ -11,7 +10,6 @@ import type {
 import { normalizeStatus } from "@bccweb/types";
 import { computeLeague } from "@bccweb/scoring";
 import {
-  ConfigSchema,
   PilotSummarySchema,
   RoundSummarySchema,
   SeasonSchema,
@@ -20,12 +18,12 @@ import * as z from "zod/v4";
 import {
   getBlobClient,
   getBlockBlobClient,
-  getPrivateBlobClient,
   ensureJsonIndexBlob,
   withLeaseRetry,
   withLeaseRenewing,
 } from "./blob.js";
 import { readJson, writeJson } from "./blobJson.js";
+import { readConfig } from "./configRecord.js";
 import { readRoundOrNull } from "./roundRecord.js";
 
 const RoundSummariesSchema = z.array(RoundSummarySchema);
@@ -124,18 +122,6 @@ async function runRecomputePasses(seasonYear: number): Promise<void> {
   }
 }
 
-async function loadConfig(): Promise<Config> {
-  try {
-    return await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-  } catch {
-    return ConfigSchema.parse({});
-  }
-}
-
 async function recomputeSeasonUncached(seasonYear: number): Promise<void> {
   const seasonPath = `seasons/${seasonYear}.json`;
   await ensureRecomputeLockBlob(seasonYear);
@@ -157,7 +143,7 @@ async function recomputeSeasonUncached(seasonYear: number): Promise<void> {
     // leagueRoundScoresCounted intentionally re-windows the league. The
     // "immutable to config edits" guarantee scopes to per-round scores + the
     // Round.scoring snapshot, NOT to the league table.
-    const config = await loadConfig();
+    const config = await readConfig();
     const leagueTable = stableLeagueTable(computeLeague(normalizedRounds, config));
     const seasonPayload: Season = stableSeason({ ...season, leagueTable });
 

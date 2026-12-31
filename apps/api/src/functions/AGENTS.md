@@ -50,7 +50,7 @@ gotchas, and root [AGENTS.md](../../../../AGENTS.md) for the overall architectur
 | `igcValidationWorker.ts` | queue-trigger consumer for `igc-validation`; guards/paces FAI calls, durably replays results, and applies validation under the round lease |
 | `teams.ts` | team + pilot slot management; `addPilot` hard-blocks wrong/absent season club (`422 TEAM_CLUB_MISMATCH` / `422 NO_CLUB_FOR_SEASON`) — no Admin override; see `docs/runbooks/round-club-pilot-decision.md` |
 | `authFunctions.ts` (~629) | register/verify/resend/login/refresh/forgot/reset + "silent OK" anti-enumeration responses |
-| `admin.ts` | config/user admin; `runConfigRmw(...)`; `adminCreatePilotForUser` leases its user + two index records through `runTransaction` ([`../lib/recordTransaction.ts`](../lib/recordTransaction.ts)) with `leaseConflict: "http"`; lease conflicts use the shared `translateLeaseConflict` |
+| `admin.ts` | config/user admin; `getConfig → ensureConfig`, `updateConfig → mutateConfig` (`../lib/configRecord.ts`); `adminCreatePilotForUser` leases its user + two index records through `runTransaction` ([`../lib/recordTransaction.ts`](../lib/recordTransaction.ts)) with `leaseConflict: "http"`; lease conflicts use the shared `translateLeaseConflict` |
 | `brief.ts` | brief edits (Proposed/Confirmed only); does NOT touch sign-to-fly (brief-complete invalidates stale signatures); regenerates PDF outside lease |
 | `meProfile.ts` | self-service create/link (pilot ↔ user index) |
 

@@ -17,12 +17,13 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { randomUUID } from "crypto";
-import type { CallerIdentity, ClubTeamSummary, Config, Pilot, Round, Team, PilotSlot } from "@bccweb/types";
+import type { CallerIdentity, ClubTeamSummary, Pilot, Round, Team, PilotSlot } from "@bccweb/types";
 import { isRosterFrozen, rosterFrozenReason } from "@bccweb/types";
-import { ClubTeamSummarySchema, ConfigSchema, PilotSchema } from "@bccweb/schemas";
+import { ClubTeamSummarySchema, PilotSchema } from "@bccweb/schemas";
 import * as z from "zod/v4";
 import { getBlobClient, getPrivateBlobClient } from "../lib/blob.js";
 import { readJson } from "../lib/blobJson.js";
+import { readConfig } from "../lib/configRecord.js";
 
 const ClubTeamSummariesSchema = z.array(ClubTeamSummarySchema);
 import {
@@ -44,14 +45,6 @@ import { ensureSeasonClubRecorded, pilotClubIdForSeason } from "../lib/pilotClub
 import { choosePlace } from "./roundRegistration.js";
 
 // ─── Auth helper ──────────────────────────────────────────────────────────────
-
-async function loadConfig(): Promise<Config> {
-  try {
-    return await readJson(getPrivateBlobClient("config.json"), ConfigSchema, "config.json");
-  } catch {
-    return ConfigSchema.parse({});
-  }
-}
 
 function authorizeTeamRegistration(
   caller: CallerIdentity,
@@ -255,7 +248,7 @@ async function addPilot(
     throw new HttpError(422, "TEAM_CLUB_MISMATCH", "This pilot does not belong to this team's club for this season.");
   }
 
-  const config = await loadConfig();
+  const config = await readConfig();
 
   const result = await mutateLocked(id, caller, (r) => {
     if (isRosterFrozen(r.status)) return `Cannot change teams or pilots while ${rosterFrozenReason(r.status)}`;

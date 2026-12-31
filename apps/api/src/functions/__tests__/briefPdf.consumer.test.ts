@@ -125,6 +125,18 @@ describe("briefPdf queue consumer", () => {
     expect(getSentEmails()).toHaveLength(0);
   });
 
+  it("propagates a malformed config error instead of suppressing email", async () => {
+    // Given
+    const job = await seedJob();
+    await writePrivateJson("config.json", { wingFactors: [] });
+
+    // When / Then
+    await expect(invokeQueue("briefPdf", job, { dequeueCount: 1 })).rejects.toMatchObject({
+      name: "BlobShapeError",
+    });
+    expect(getSentEmails()).toHaveLength(0);
+  });
+
   it("returns without writing PDF or email when the attempt is stale", async () => {
     // Given
     const job = await seedJob({ attemptId: "A" });

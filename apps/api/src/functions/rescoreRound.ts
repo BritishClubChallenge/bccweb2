@@ -3,10 +3,9 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { randomUUID } from "node:crypto";
 import type { Config, Flight, PilotSlot, RescoreJob, Round } from "@bccweb/types";
-import { ConfigSchema } from "@bccweb/schemas";
 
 import { getPrivateBlobClient, writePrivateBlob } from "../lib/blob.js";
-import { readJson } from "../lib/blobJson.js";
+import { readConfig } from "../lib/configRecord.js";
 import { forbiddenResponse, getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { mutationRateLimit } from "../lib/rateLimit.js";
@@ -29,22 +28,6 @@ type FlightUpdate = {
   teamId: string; place: number; flightId: string; flightPatch: Partial<Flight>;
   expectedRoundDate: string; dateMismatch: boolean;
 };
-
-async function loadConfig(): Promise<Config> {
-  try {
-    return await readJson(getPrivateBlobClient("config.json"), ConfigSchema, "config.json");
-  } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "statusCode" in error &&
-      error.statusCode === 404
-    ) {
-      return ConfigSchema.parse({});
-    }
-    throw error;
-  }
-}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -179,7 +162,7 @@ export async function runRescoreJob(
   const { counters, errors, updates, scoredByVersion } = await buildRescoreUpdates(round, startedAt);
 
   await mutateRoundRenewingRaw(roundId, async (leasedRound) => {
-    const config = await loadConfig();
+    const config = await readConfig();
     const skippedStale = applyUpdates(leasedRound, updates, config);
     if (skippedStale > 0) {
       // A manual override / IGC re-upload landed on these slots during the
