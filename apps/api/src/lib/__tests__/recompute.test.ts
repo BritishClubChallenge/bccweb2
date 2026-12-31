@@ -41,6 +41,7 @@ vi.mock("../blob.js", async (importOriginal) => {
   };
 });
 
+import * as blobModule from "../blob.js";
 import { recomputeSeason, updateRoundsIndex } from "../recompute.js";
 
 const restoredSpies: Array<() => void> = [];
@@ -417,6 +418,36 @@ describe("recomputeSeason", () => {
     // Top-2 only: 70.6 + 60.6 = 131.2 → trunc 131.
     expect(after.leagueTable[0].countedRounds).toBe(2);
     expect(after.leagueTable[0].totalScore).toBe(131);
+  });
+
+  test("malformed config rejects instead of publishing a default-scored league", async () => {
+    const { year } = await seedScoredSeason([10.6, 20.6]);
+    const seasonPath = `seasons/${year}.json`;
+    const seasonBefore = await readPublicJson<Season>(seasonPath);
+    expect(await publicBlobExists(`results/${year}.json`)).toBe(false);
+
+    await writePrivateJson("config.json", { wingFactors: [] });
+
+    await expect(recomputeSeason(year)).rejects.toMatchObject({ name: "BlobShapeError" });
+    expect(await readPublicJson<Season>(seasonPath)).toEqual(seasonBefore);
+    expect(await publicBlobExists(`results/${year}.json`)).toBe(false);
+  });
+
+  test("config storage failure rejects instead of scoring with defaults", async () => {
+    const { year } = await seedScoredSeason([10.6, 20.6]);
+    const seasonPath = `seasons/${year}.json`;
+    const seasonBefore = await readPublicJson<Season>(seasonPath);
+    expect(await publicBlobExists(`results/${year}.json`)).toBe(false);
+    const boom = Object.assign(new Error("transient config read failure"), { statusCode: 503 });
+    const realReadBlob = blobModule.readBlob;
+    vi.spyOn(blobModule, "readBlob").mockImplementation(async (client) => {
+      if (client.name === "config.json") throw boom;
+      return realReadBlob(client);
+    });
+
+    await expect(recomputeSeason(year)).rejects.toBe(boom);
+    expect(await readPublicJson<Season>(seasonPath)).toEqual(seasonBefore);
+    expect(await publicBlobExists(`results/${year}.json`)).toBe(false);
   });
 });
 
