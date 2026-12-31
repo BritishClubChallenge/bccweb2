@@ -732,8 +732,10 @@ async function runRoundAndBriefRollbackWrite<Extra>(
  * (a) ONE renewing round lease (the record's renewing operation), because
  * `mutate` reads the config and scores the round while holding it.
  * Acquisition does not retry, exactly as the
- * pre-#276 handler: a lost race is a 500 INTERNAL. Rejections (403/429 and the
- * 409 status gate) resolve on the unleased pre-read and never take the lease.
+ * pre-#276 handler: a lost race is a 500 INTERNAL. Ordinary rejections
+ * (403/429 and the 409 status gate) resolve on the unleased pre-read and never
+ * take the lease; the race-only scope/status re-checks in (c) run under the
+ * lease and can answer 403/409 there.
  * (b) `gate` runs ONLY inside the lease, on the leased read and before
  * `mutate`: complete's accounted-for gate must judge the round it commits and
  * must fire before the config is read.

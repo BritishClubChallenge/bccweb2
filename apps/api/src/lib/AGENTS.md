@@ -211,7 +211,12 @@ don't re-read the source.
   therefore CANNOT scope a coord to a club. Always pair it with an assert below.
 - `canManageRound(caller, round)` / `assertCanManageRound(...)` — MUTATE the round: an
   Admin, or a RoundsCoord whose `clubId` matches `round.organisingClub.id`. The assert
-  throws `403 FORBIDDEN`.
+  throws `403 FORBIDDEN`. The round-write executor (`roundTransitions.ts`) runs it on the
+  LEASED read of every strategy: inside `runRoundWrite`'s single lease, and on the leased
+  round of the four pre-read strategies (`roundAndBrief`, `roundAndBriefRollback`,
+  `roundRenewing`, `pureTrackEchoes`) BEFORE `assertFrom`/`gate`/`mutate`. So an organiser
+  change between an unleased pre-read and lease acquisition cannot let a stale-scoped
+  coordinator transition the round (#300).
 - `canRegisterClubForRound(caller, round, clubId)` / `assertCanRegisterForClub(...)` —
   enter teams/pilots for ONE club: a manager, or any RoundsCoord acting on their OWN club
   (so a visiting club's coord can enter their own teams without controlling the round).
@@ -475,7 +480,11 @@ don't re-read the source.
     and `lock` (`lease:"roundAndBriefRollback"`, whose row also declares `persistFailure`)
     and `complete` (`lease:"roundRenewing"`); the four pure rows use `lease:"round"`.
   - `edit` (`lease:"round"`, no `from`/`to`): `update`; its `gate` hook carries the
-    lifecycle checks instead of `assertFrom`.
+    lifecycle checks instead of `assertFrom`: `Cancelled` → `409 ROUND_CANCELLED`,
+    `isRosterFrozen` → the frozen-fixture `409 CONFLICT`, and an actual
+    `organisingClubId` change once the round has left `Proposed` (i.e. at `Confirmed`)
+    → `409 CONFLICT` — cancel and recreate instead (#300). A same-id value and every
+    non-club edit stay allowed.
   - `create` (no lease): `create`.
   `ROUND_TRANSITIONS` survives as a legacy export of the same four pure row objects (one
   shared `PURE_TRANSITIONS` object, so they can't drift). Don't use `as const satisfies` on the table:
@@ -533,21 +542,24 @@ don't re-read the source.
     round is read and the caller resolved exactly once.
   - `roundAndBrief` (brief-complete): requireId → requireCoordCaller → unleased pre-read →
     assertCanManageRound → scope → limiter → assertFrom → gate → [preview returns here] →
-    `mutateRoundWithBrief{ beforeBrief: assertFrom again; mutate: mutate → status = to }`
+    `mutateRoundWithBrief{ beforeBrief: assertCanManageRound again → assertFrom;
+    mutate: mutate → status = to }`
     (the record reads the round, runs `beforeBrief`, reads the brief, runs `mutate`, then
     writes BRIEF then round) → translate → afterCommit → republish →
     afterResponse → respond. Brief first
     so a crash never leaves a BriefComplete round over an unfrozen brief.
   - `pureTrackEchoes` (unlock): requireId → requireCoordCaller → unleased pre-read →
     assertCanManageRound → scope → limiter → `mutateRoundWithPureTrackEchoes(id, step{
-    assertFrom → gate → mutate → status = to })` (the record delegates to
+    assertCanManageRound again → assertFrom → gate → mutate → status = to })` (the record
+    delegates to
     `mutatePureTrackEchoes`) → afterCommit → republish → afterResponse → respond. The call
     sits OUTSIDE `translateStorageError`, so a plain storage failure reaches
     `withErrorHandler`'s generic catch unchanged, as the pre-#277 handler did. An
     uncommitted mutation is a defensive 500 raised by the record.
   - `roundAndBriefRollback` (lock): requireId → requireCoordCaller → unleased pre-read →
     assertCanManageRound → scope → limiter → assertFrom → gate →
-    `mutateRoundWithBriefOrRestore(id, name, { beforeBrief: assertFrom again; mutate:
+    `mutateRoundWithBriefOrRestore(id, name, { beforeBrief: assertCanManageRound again →
+    assertFrom; mutate:
     mutate → status = to })` (in `roundRecord.ts`: read round → `beforeBrief` → read brief →
     `mutate` → write BRIEF then round via `tx.write`; the `compensableBrief` + `reconcile`
     options make `recordTransaction.ts` snapshot the brief's raw bytes before the first
@@ -559,7 +571,8 @@ don't re-read the source.
     so `mutate` must be re-entrant.
   - `roundRenewing` (complete): requireId → requireCoordCaller → unleased pre-read →
     assertCanManageRound → scope → limiter → assertFrom → `mutateRoundRenewing{
-    [record reads] → assertFrom again → gate → mutate → status = to → [record writes] }` →
+    [record reads] → assertCanManageRound again → assertFrom again → gate → mutate →
+    status = to → [record writes] }` →
     translate →
     afterCommit → republish → afterResponse → respond. No preview path; the gate runs
     only inside the lease; acquisition does not retry (as the pre-#276 handler).
@@ -567,22 +580,26 @@ don't re-read the source.
     id guard, lease or translation.
 - Why the pre-reads differ. Brief-complete keeps an unleased pre-read so preview and real
   path share one status gate and can fail before entering the lease; the real path then
-  re-reads and re-runs `assertFrom` inside the lease (check-then-act, the status may move
-  between pre-read and acquisition). Lock's pre-read feeds the scope check, the limiter,
+  re-reads and re-runs `assertCanManageRound` and `assertFrom` inside the lease
+  (check-then-act: the status and the organising club may move between pre-read and
+  acquisition). Lock's pre-read feeds the scope check, the limiter,
   the from-gate and the gate's pilot-Snapshot fan-out, which must stay outside the lease;
-  its leased re-read re-checks the status, as brief-complete's does. Complete's pre-read
+  its leased re-read re-checks the scope and the status, as brief-complete's does.
+  Complete's pre-read
   feeds the scope check, the limiter and the from-gate, so its rejections never take the
-  renewing lease; its leased re-read re-checks the status and is the round the
-  accounted-for gate and scoring see, so an edit that lands before acquisition is never
-  stale-overwritten. Unlock's pre-read exists ONLY to feed
-  `assertCanManageRound` before the limiter: `mutatePureTrackEchoes`
+  renewing lease; its leased re-read re-checks the scope and the status and is the round
+  the accounted-for gate and scoring see, so an edit that lands before acquisition is
+  never stale-overwritten. Unlock's pre-read resolves the fine scope check before the
+  limiter (so a wrong-club caller gets 403, never 429) and 404s a missing round before
+  `ensureBriefPlaceholder` (`lib/roundBrief.ts`) could placeholder-create a brief for
+  it: `mutatePureTrackEchoes`
   (`lib/puretrackStatus.ts`, reached through the record's `mutateRoundWithPureTrackEchoes`)
   owns the whole read/clone/lease/write cycle through `withRoundAndBriefLease` (with
   `ensureBrief` running `ensureBriefPlaceholder` before any lease, `compensableBrief: true`
-  and the reconcile event) and does its own read, so the one `assertFrom` runs inside its
-  callback. The asymmetry is deliberate, not an oversight; it also means a missing round
-  404s at the pre-read before `ensureBriefPlaceholder` (`lib/roundBrief.ts`) could
-  placeholder-create a brief for it.
+  and the reconcile event) and does its own read, so BOTH `assertCanManageRound` and the
+  one `assertFrom` run inside its callback. None of these pre-reads skips scope under the
+  lease: the club re-check runs first in every leased step (#300). The asymmetry is
+  deliberate, not an oversight.
 - Previews are unleased. Reopen's and brief-complete's `preview` runs on
   `readRoundTranslated(id)`, which wraps the record's `readRound` (an unleased read whose
   missing round is the record's 404) in `translateStorageError`, never inside
@@ -660,7 +677,8 @@ don't re-read the source.
   re-charging the limiter is [#293](https://github.com/BritishClubChallenge/bccweb2/issues/293).
   Complete's `roundRenewing` lease (`mutateRoundRenewing`) does not retry acquisition either, exactly as the
   pre-#276 handler: a lost race is `500 INTERNAL`, but only real completes contend,
-  because its 403/429/409-status rejections resolve on the unleased pre-read.
+  because its ordinary 403/429/409-status rejections resolve on the unleased pre-read;
+  the race-only scope/status re-checks under the lease can still answer 403/409 there.
 - Adding a write: for a transition, add the action to `@bccweb/types` `ROUND_WORKFLOW`
   (`from`/`to`/`segment`), then a `RoundWriteName`/`ROUND_WRITES` row via `sharedTransition`
   and the handler's hooks; for `create`/`update`, just add the row and hooks. Reuse the
