@@ -59,12 +59,13 @@ vi.mock("../../lib/blobJson.js", async (importOriginal) => {
 import { invoke, invokeQueue, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
+  makeClub,
   makePilot,
-  makeUser,
   privateBlobExists,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import {
   acquirePureTrackMutationGuard,
   releasePureTrackGuard,
@@ -90,7 +91,7 @@ type WireEntry = {
 type UpstreamGroup = { readonly id: number; readonly name: string; readonly slug: string };
 
 type Fixture = {
-  readonly admin: User;
+  readonly admin: Pick<User, "id" | "email">;
   readonly roundId: string;
   readonly teamId: string;
   readonly pilotId: string;
@@ -202,65 +203,45 @@ class DeterministicPureTrack {
 const upstream = new DeterministicPureTrack();
 vi.stubGlobal("fetch", upstream.fetch.bind(upstream));
 
-function slot(pilotId: string): Round["teams"][number]["pilots"][number] {
-  return {
-    placeInTeam: 1,
-    isScoring: true,
-    status: "Filled",
-    accountedFor: false,
-    signToFly: false,
-    noScore: false,
-    pilotPoints: 0,
-    pilotId,
-    snapshot: null,
-    flight: null,
-  };
-}
-
 async function seedFixture(input: {
   readonly status?: Round["status"];
   readonly pureTrackStatus?: "pending" | "processing" | "ready" | "failed";
   readonly priorIds?: readonly [number, number];
 } = {}): Promise<Fixture> {
-  const { user: admin } = await makeUser({ roles: ["Admin"] });
-  const pilot = await makePilot();
+  const club = await makeClub({ name: "F3 Club" });
+  const pilot = await makePilot({ firstName: "F3", lastName: "Pilot", clubId: club.id });
   await writePrivateJson(`pilots/${pilot.id}.json`, { ...pilot, pureTrackId: 4242 });
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const priorIds = input.priorIds;
-  const round: Round = {
-    id: roundId,
+  const built = await buildRound({
+    state: input.status ?? "Locked",
     date: "2026-07-13",
-    status: input.status ?? "Locked",
-    isLocked: (input.status ?? "Locked") === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "F3 Hill" },
-    season: { year: 2026 },
-    teams: [{
-      id: teamId,
-      teamName: "F3 Alpha",
-      club: { id: randomUUID(), name: "F3 Club" },
-      score: 0,
-      pilots: [slot(pilot.id)],
-      ...(priorIds === undefined ? {} : {
-        pureTrackGroupId: priorIds[1],
-        pureTrackGroupSlug: `old-${priorIds[1]}`,
-      }),
-    }],
-    ...(input.pureTrackStatus === undefined ? {} : {
-      pureTrack: {
-        status: input.pureTrackStatus,
-        attemptId: randomUUID(),
-        updatedAt: new Date().toISOString(),
-      },
-    }),
-    ...(priorIds === undefined ? {} : {
-      pureTrackGroupId: priorIds[0],
-      pureTrackGroupName: `Old ${priorIds[0]}`,
-      pureTrackGroupSlug: `old-${priorIds[0]}`,
-    }),
-  };
+    seasonYear: 2026,
+    organisingClub: club,
+    siteName: "F3 Hill",
+    teams: [{ club, teamName: "F3 Alpha", slots: [{ pilot }] }],
+  });
+  const roundId = built.id;
+  const team = built.round.teams[0];
+  if (!team) throw new Error("seedFixture: built round has no team");
+  const teamId = team.id;
+  const priorIds = input.priorIds;
+  const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
+  if (!round) throw new Error(`seedFixture: round ${roundId} missing`);
+  if (input.pureTrackStatus !== undefined) {
+    round.pureTrack = {
+      status: input.pureTrackStatus,
+      attemptId: randomUUID(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  if (priorIds !== undefined) {
+    round.pureTrackGroupId = priorIds[0];
+    round.pureTrackGroupName = `Old ${priorIds[0]}`;
+    round.pureTrackGroupSlug = `old-${priorIds[0]}`;
+    round.teams[0].pureTrackGroupId = priorIds[1];
+    round.teams[0].pureTrackGroupSlug = `old-${priorIds[1]}`;
+  }
+  // raw round fixture: PureTrack attempt/status and prior echo content
+  await writePrivateJson(`rounds/${roundId}.json`, round);
   const brief: RoundBrief = {
     roundId,
     generatedAt: "2026-07-13T08:00:00.000Z",
@@ -283,7 +264,6 @@ async function seedFixture(input: {
   const persistedBrief = round.status === "BriefComplete"
     ? { ...brief, hash: computeBriefHash(brief) }
     : brief;
-  await writePrivateJson(`rounds/${roundId}.json`, round);
   await writePrivateJson(`round-briefs/${roundId}.json`, persistedBrief);
   if (round.status === "BriefComplete") {
     await writeSignature({
@@ -292,7 +272,7 @@ async function seedFixture(input: {
       teamId,
       place: 1,
       pilotId: pilot.id,
-      userId: admin.id,
+      userId: built.admin.id,
       signedAt: new Date().toISOString(),
       briefVersion: 1,
       briefHash: persistedBrief.hash!,
@@ -307,7 +287,11 @@ async function seedFixture(input: {
     await seedGroupRecord(roundId, pilot.id, priorIds[0]);
     await seedGroupRecord(roundId, pilot.id, priorIds[1], teamId);
   }
-  return { admin, roundId, teamId, pilotId: pilot.id };
+  queueMock.brief.mockClear();
+  queueMock.pureTrack.mockClear();
+  queueMock.reflect.mockClear();
+  telemetryMock.trackEvent.mockClear();
+  return { admin: built.admin, roundId, teamId, pilotId: pilot.id };
 }
 
 async function seedGroupRecord(

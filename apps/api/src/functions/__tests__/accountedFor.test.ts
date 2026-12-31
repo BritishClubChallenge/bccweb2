@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { Round } from "@bccweb/types";
 import { makeAuthRequest, makeRequest, invoke } from "../../__tests__/helpers/api.js";
-import { makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import {
+  makeClub,
+  makePilot,
+  makeUser,
+  readPrivateJson,
+} from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../teams.js";
 
 interface AccountedContext {
@@ -21,73 +26,41 @@ interface AccountedContext {
 async function seedRound(
   status: Round["status"] = "Locked",
 ): Promise<AccountedContext> {
-  const roundId = randomUUID();
-  const clubAId = randomUUID();
-  const clubBId = randomUUID();
-  const team1Id = randomUUID();
-  const team2Id = randomUUID();
-  const captainPilotId = randomUUID();
-  const memberPilotId = randomUUID();
-  const otherPilotId = randomUUID();
+  const clubA = await makeClub({ name: "Club A" });
+  const clubB = await makeClub({ name: "Club B" });
+  const captainPilot = await makePilot({ clubId: clubA.id, firstName: "Cap", lastName: "Ain" });
+  const memberPilot = await makePilot({ clubId: clubA.id, firstName: "Mem", lastName: "Ber" });
+  const otherPilot = await makePilot({ clubId: clubB.id, firstName: "Oth", lastName: "Er" });
 
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status,
-    isLocked: status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubAId, name: "Club A" },
-    season: { year: 2026 },
+  const built = await buildRound({
+    state: status,
+    organisingClub: clubA,
     teams: [
       {
-        id: team1Id,
+        club: clubA,
         teamName: "Alpha",
-        club: { id: clubAId, name: "Club A" },
-        score: 0,
-        captainPilotId,
-        pilots: [
-          slot(1, captainPilotId),
-          slot(2, memberPilotId),
-          { ...slot(3, captainPilotId), status: "Empty", pilotId: null },
-        ],
+        slots: [{ pilot: captainPilot }, { pilot: memberPilot }, { empty: true }],
+        captainPlace: 1,
       },
       {
-        id: team2Id,
+        club: clubB,
         teamName: "Bravo",
-        club: { id: clubBId, name: "Club B" },
-        score: 0,
-        captainPilotId: otherPilotId,
-        pilots: [slot(1, otherPilotId)],
+        slots: [{ pilot: otherPilot }],
+        captainPlace: 1,
       },
     ],
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
+  });
+  const team1 = built.round.teams.find((team) => team.teamName === "Alpha")!;
+  const team2 = built.round.teams.find((team) => team.teamName === "Bravo")!;
   return {
-    roundId,
-    clubAId,
-    clubBId,
-    team1Id,
-    team2Id,
-    captainPilotId,
-    memberPilotId,
-    otherPilotId,
-  };
-}
-
-function slot(placeInTeam: number, pilotId: string) {
-  return {
-    placeInTeam,
-    isScoring: true,
-    status: "Filled" as const,
-    accountedFor: false,
-    signToFly: false,
-    noScore: false,
-    pilotPoints: 0,
-    pilotId,
-    snapshot: null,
-    flight: null,
+    roundId: built.id,
+    clubAId: clubA.id,
+    clubBId: clubB.id,
+    team1Id: team1.id,
+    team2Id: team2.id,
+    captainPilotId: captainPilot.id,
+    memberPilotId: memberPilot.id,
+    otherPilotId: otherPilot.id,
   };
 }
 

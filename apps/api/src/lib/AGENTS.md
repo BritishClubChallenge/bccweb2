@@ -27,13 +27,25 @@ don't re-read the source.
 
 ## blob.ts — clients + leases
 
+- **Adapter seam**: `blobStore.ts` is the deep storage port (`BlobStoreAdapter` →
+  `BlobContainerHandle` → `BlobClientHandle`/`BlobLeaseClientHandle`, plus the
+  Azure-compatible `BlobStoreError` shape 404/409/412). `blobStoreAzure.ts` wraps the real
+  SDK clients (returned unchanged so existing SDK prototype-spy tests still observe the
+  same calls); `blobStoreMemory.ts` implements the same contract in memory (bytes,
+  conditions/ETags, leases with lazy expiry, metadata lowercasing, list order, append,
+  copy). `blob.ts` selects the active adapter via `BLOB_STORAGE_ADAPTER`
+  (`azure` default; `memory` test-only and allowed only when `NODE_ENV=test`), owns all
+  container-name resolution/path guarding/lease retry rules, and exposes
+  `getContainerClient("public"|"private")` as the only raw-container entry.
+  `blobAdapterBoundary.test.ts` pins SDK runtime imports to `blobStoreAzure.ts` +
+  `storageClients.ts` and the exact eight raw-container seams.
 - `storageClients.ts` is the only application SDK-construction/authentication seam:
   `BLOB_CONNECTION_STRING` preserves local/Azurite behavior; deployed Azure uses the data-account
   pair `BLOB_STORAGE_ACCOUNT_NAME` + `STORAGE_UMI_CLIENT_ID` selects the Function UMI.
   This workload identity is distinct from the staging OIDC operator identity used by
-  scripts and deployment automation. Direct container helpers call
-  `getBlobServiceClient().getContainerClient(name)` so public/private names stay local to
-  their existing owners.
+  scripts and deployment automation. In memory mode `getRuntimeQueueClient` returns the
+  test-only producer-only sink from `queueStoreMemory.ts` (records base64 sends,
+  `createIfNotExists` no-op, throws on consumer operations).
 - `getBlobClient/getBlockBlobClient(path)` (public), `getPrivateBlobClient/...` (private).
   All four accessors call `assertSafeBlobPath(path)` first — the single choke point for
   every USER-INPUT-DERIVED path. Rules: non-empty path; every `/`-segment matches
@@ -47,7 +59,8 @@ don't re-read the source.
   every segment with the same predicate when they build the path, so an unsafe id is
   rejected at build time with the same `400 INVALID_BLOB_PATH`. Every
   `round-briefs/` literal in the API is built in that leaf.
-  The eight documented raw-container seams — `puretrack.ts`, `puretrackGroups.ts`,
+  The eight documented raw-container seams — `functions/puretrack.ts`,
+  `functions/puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
   listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
   interpolates user input into a path. None of them may acquire a round path: the round
@@ -63,7 +76,8 @@ don't re-read the source.
   transaction wraps its WHOLE attempt in it once instead of nesting per record.
   `...LeaseRenewing(...)` for long work → throws `LeaseRenewalFailedError` if renew fails.
 - `resetBlobSingletons()` / `resetQueueSingletons()` — **test-only**; clear their local
-  caches and the shared `storageClients.ts` caches so environment is re-read.
+  caches (including the adapter singleton, so memory mode yields a fresh empty store)
+  and the shared `storageClients.ts` caches/queue sink so environment is re-read.
 - Gotcha: release failure is telemetry-only; the fn's result/error wins.
 - `withRoundAndBriefLease` moved to `recordTransaction.ts` (#288); `blob.ts` no longer
   imports `roundPaths.js` and owns only the client, read/write, ensure-index and lease
@@ -127,11 +141,18 @@ don't re-read the source.
   `mutateRoundWithBriefOrRestore` and `mutatePureTrackEchoes` pass
   `compensableBrief`/`reconcile`; `mutateRoundWithBrief` passes neither. Route every brief
   edit / brief-complete / signature cross-blob RMW through it.
-- Contract test: `src/lib/__tests__/recordTransaction.test.ts`.
+- Contract test: `src/lib/__tests__/recordTransaction.test.ts`; the adapter-independent
+  parity cases (ensure-before-lease, held/released leases, byte-exact compensable restore,
+  HTTP conflict translation) run on both adapters via
+  `src/lib/__tests__/blobStore.contract.ts`.
+- **#361 item 6 design note**: the adapter seam sits BELOW the record. `TransactionRecord`
+  stays `{ path, container, lease?, ensure?, compensable? }` and `TransactionContext`
+  stays `leaseId(path)`/`write(path, fn)`; snapshot/restore/lease calls resolve through
+  the active adapter with no signature change.
 
 ## blobJson.ts — schema-validated JSON (the real read/write helpers live HERE, not blob.ts)
 
-- `readJson(client,schema,path)` — validates vs zod, throws `BlobShapeError`, emits
+- `readJson(client: BlobClientHandle, schema, path)` — validates vs zod, throws `BlobShapeError`, emits
   `blob.healed` when raw JSON healed on read.
 - `writeJson` / `writePrivateJson(path,schema,data,leaseId?,opts?)` — validate-first;
   `observe` logs bad shapes, `enforce` strips/rejects before delegating to `writeBlob`.
@@ -289,8 +310,9 @@ don't re-read the source.
   is still a tracked follow-up for `recordTransaction.ts`), and `functions/puretrack.ts`
   lists with `roundsPrefix()` (its per-round reads and the scan itself still use the raw
   container client — a tracked follow-up). `lib/puretrackStatus.ts` remains the justified
-  residual: `setPureTrackStatus`/`commitPureTrackReady` still lease and read/write the
-  round themselves through the leaf's paths, while `mutatePureTrackEchoes` runs through
+  residual: its five named PureTrack attempt operations and `commitPureTrackReady` still
+  lease and read/write the round themselves through the leaf's paths, while
+  `mutatePureTrackEchoes` runs through
   `withRoundAndBriefLease` (with `ensureBrief`/`compensableBrief`/`reconcile`) and writes
   via `tx.write`.
 - `roundPaths.ts` is the path leaf: `roundPath(id)` → `rounds/{id}.json`, `briefPath(id)`
@@ -407,6 +429,34 @@ don't re-read the source.
   never grow. Its stated limit: it cannot catch a fully obfuscated path or a new
   raw-container round access, which is why rows (d) and (e) pin the leaf's importers
   and its prefix consumer.
+
+## puretrackStatus.ts — named PureTrack attempt operations
+
+- Exports five named attempt operations over one private
+  `withPrivateLease(roundPath(roundId))` read-modify-write core
+  (`getPrivateBlobClient` → `readJson` → `writePrivateJson`):
+  `requestPureTrackAttempt` (a `Locked`/`Complete` round; rejects an active
+  `pending`/`processing` attempt unless older than `PURETRACK_STALE_GUARD_MS`, writes a
+  fresh `pending` attempt dropping old `ownerToken`/`error`), `claimPureTrackAttempt`
+  (`pending`/`processing` → `processing`, sets `ownerToken`, clears `error`),
+  `markPureTrackReady` (`processing` → `ready` on matching `attemptId` + `ownerToken`,
+  clears `error`), `requeuePureTrackAttempt` (`processing` → `pending` on matching
+  `attemptId` + `ownerToken`, clears `error`), and `markPureTrackFailed`
+  (`pending`/`processing` → `failed` on matching `attemptId` plus matching `ownerToken`
+  when supplied; sanitises the error to ≤200 chars matching `^[A-Za-z0-9_-]+$` else
+  `PureTrack group operation failed`). Callers pass only the operation's data (attempt
+  id, owner token, error) — fixed preconditions live inside each operation; there is no
+  options bag, from-status or expect-attempt parameter. Each returns
+  `{ updated: boolean; previousStatus?: PureTrackStatus }` and writes nothing on a
+  rejected precondition.
+- `commitPureTrackReady`, `mutatePureTrackEchoes` and `clearPureTrackEchoes` are
+  unchanged: `commitPureTrackReady` commits the result and clears echoes after a
+  matching attempt+owner+`processing` CAS; `mutatePureTrackEchoes` runs through
+  `withRoundAndBriefLease`.
+- The PureTrack re-export barrel and the options-bag types module are deleted: import
+  the owning `puretrack*` module directly (`puretrackApi.ts`, `puretrackGroups.ts`,
+  `puretrackNames.ts`, `puretrackPilots.ts`, `puretrackStatus.ts`,
+  `puretrackGuard.ts`, `puretrackRecord.ts`).
 
 ## roundTransitions.ts — the round write table and executor
 

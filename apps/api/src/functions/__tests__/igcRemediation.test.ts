@@ -51,12 +51,15 @@ vi.mock("../../lib/recompute.js", async (importOriginal) => {
 import { invoke, invokeQueue, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
   bootstrapAdmin,
+  makeClub,
+  makePilot,
   makeUser,
+  publicBlobExists,
   readPrivateJson,
   readPublicJson,
   writePrivateJson,
-  writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getPrivateBlockBlobClient } from "../../lib/blob.js";
 import { writeValidationResult } from "../../lib/igcValidationJob.js";
 import "../igc.js";
@@ -74,52 +77,6 @@ type SeededRemediation = {
   readonly year: number;
 };
 
-function makeRound(seed: SeededRemediation, status: Round["status"]): Round {
-  return {
-    id: seed.roundId,
-    date: `${seed.year}-06-29`,
-    status,
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-1", name: "Milk Hill" },
-    organisingClub: { id: seed.clubId, name: "North Club" },
-    season: { year: seed.year },
-    teams: [{
-      id: seed.teamId,
-      teamName: "Alpha",
-      club: { id: seed.clubId, name: "North Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: seed.place,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: true,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId: seed.pilotId,
-        snapshot: { wingClass: "EN A", pilotRating: "Pilot" },
-        flight: {
-          id: seed.flightId,
-          distance: 42,
-          scoringType: "XC",
-          score: 0,
-          wingFactor: 0,
-          isManualLog: false,
-          igcPath: `flight-igcs/${seed.roundId}/${seed.pilotId}/${seed.flightId}.igc`,
-          validation: {
-            signature: "invalid",
-            date: "valid",
-            validationAttemptId: seed.attemptId,
-            faiStatus: "FAILED",
-          },
-        },
-      }],
-    }],
-  };
-}
-
 async function seedRemediation(
   options: {
     readonly enabled?: boolean;
@@ -127,23 +84,58 @@ async function seedRemediation(
     readonly status?: Round["status"];
   } = {},
 ): Promise<SeededRemediation> {
-  const year = 2700 + Math.floor(Math.random() * 5_000);
-  const roundId = randomUUID();
+  const club = await makeClub({ name: "North Club" });
+  const pilot = await makePilot({
+    firstName: "Pilot",
+    lastName: "One",
+    wingClass: "EN A",
+    clubId: club.id,
+  });
+  const built = await buildRound({
+    state: options.status ?? "Locked",
+    organisingClub: club,
+    siteName: "Milk Hill",
+    teams: [
+      {
+        club,
+        teamName: "Alpha",
+        slots: [{ pilot, flight: { distance: 42, scoringType: "XC" } }],
+      },
+    ],
+  });
+  const roundId = built.id;
+  const team = built.round.teams[0];
+  const flightId = built.teams[0].slots[0].flightId;
+  if (!team || !flightId) throw new Error("seedRemediation: built round is missing team/flight");
   const seed: SeededRemediation = {
     roundId,
-    teamId: randomUUID(),
+    teamId: team.id,
     place: 1,
-    pilotId: randomUUID(),
-    clubId: randomUUID(),
-    flightId: randomUUID(),
+    pilotId: pilot.id,
+    clubId: club.id,
+    flightId,
     attemptId: randomUUID(),
     path: `rounds/${roundId}.json`,
-    year,
+    year: built.seasonYear,
   };
-  const round = makeRound(seed, options.status ?? "Locked");
+  const round = await readPrivateJson<Round>(seed.path);
+  if (!round) throw new Error("seedRemediation: round missing after build");
+  const flight = storedFlight(round);
+  flight.igcPath = `flight-igcs/${seed.roundId}/${seed.pilotId}/${seed.flightId}.igc`;
+  flight.score = 0;
+  flight.wingFactor = 0;
+  flight.validation = {
+    signature: "invalid",
+    date: "valid",
+    validationAttemptId: seed.attemptId,
+    faiStatus: "FAILED",
+  };
+  round.teams[0].pilots[0].pilotPoints = 0;
+  round.teams[0].score = 0;
+  delete round.scoring;
+  // raw round fixture: IGC flight validation content and invalid-flight scoring state
   await writePrivateJson(seed.path, round);
-  const igcPath = storedFlight(round).igcPath;
-  if (!igcPath) throw new Error("seeded IGC path missing");
+  const igcPath = flight.igcPath;
   await getPrivateBlockBlobClient(igcPath).uploadData(
     Buffer.alloc(options.igcBytes ?? 1, 0x41),
     { blobHTTPHeaders: { blobContentType: "text/plain; charset=utf-8" } },
@@ -156,15 +148,11 @@ async function seedRemediation(
     }),
   );
   if (round.status === "Complete") {
-    const season: Season = {
-      id: `season-${year}`,
-      year,
-      active: true,
-      rounds: [roundId],
-      leagueTable: [],
-    };
-    await writePublicJson(`seasons/${year}.json`, season);
-    await writePublicJson("pilots.json", [{ id: seed.pilotId, name: "Pilot One" }]);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !(await publicBlobExists(`results/${seed.year}.json`))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    recomputeMock.recompute.mockClear();
   }
   return seed;
 }
@@ -280,6 +268,7 @@ describe("revalidateIgc", () => {
       overriddenBy: user.email,
       overriddenAt: "2026-07-14T12:01:00.000Z",
     };
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
 
     const res = await invoke("revalidateIgc", requestFor(seed, user));
@@ -345,6 +334,7 @@ describe("revalidateIgc", () => {
       await getPrivateBlockBlobClient(replacementIgcPath).uploadData(Buffer.from("A"));
       flight.id = replacementFlightId;
       flight.igcPath = replacementIgcPath;
+      // raw round fixture: IGC validation/scoring content override
       await writePrivateJson(seed.path, round);
     };
 
@@ -366,6 +356,7 @@ describe("revalidateIgc", () => {
     validation.checkedAt = "2026-07-14T12:00:00.000Z";
     validation.faiServer = "vali.example.test";
     validation.faiMsg = "Previous attempt failed";
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
     jobMock.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
 
@@ -409,6 +400,7 @@ describe("revalidateIgc", () => {
     const validation = storedFlight(round).validation;
     if (!validation) throw new Error("seeded validation missing");
     validation.date = "invalid";
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
     jobMock.enqueue.mockImplementationOnce(async () => {
       await writePrivateJson(
@@ -444,6 +436,7 @@ describe("revalidateIgc", () => {
         signature: "pending",
         validationAttemptId: newerAttemptId,
       };
+      // raw round fixture: IGC validation/scoring content override
       await writePrivateJson(seed.path, round);
       throw new Error("older enqueue failed");
     });
@@ -462,6 +455,7 @@ describe("revalidateIgc", () => {
     const { user } = await bootstrapAdmin();
     const round = await storedRound(seed);
     storedFlight(round).isManualLog = true;
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
     const before = await storedRound(seed);
 
@@ -533,6 +527,7 @@ describe("allowIgc", () => {
         validation: { signature: "invalid", date: "valid" },
       },
     });
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
     leaseHook.beforePrivateRenewing = async (path) => {
       if (path !== seed.path) return;
@@ -574,6 +569,7 @@ describe("allowIgc", () => {
     const flight = storedFlight(round);
     flight.isManualLog = manual;
     flight.validation = validation === undefined ? undefined : { ...validation };
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
     const before = await storedRound(seed);
 
@@ -594,6 +590,7 @@ describe("allowIgc", () => {
     validation.overridden = true;
     validation.overriddenBy = user.email;
     validation.overriddenAt = "2026-07-14T12:01:00.000Z";
+    // raw round fixture: IGC validation/scoring content override
     await writePrivateJson(seed.path, round);
 
     const res = await invoke("allowIgc", requestFor(seed, user));

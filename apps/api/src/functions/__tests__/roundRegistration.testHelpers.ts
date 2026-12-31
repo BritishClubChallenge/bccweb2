@@ -6,12 +6,14 @@ import type { Pilot, Round, Signature, Team } from "@bccweb/types";
 import { vi } from "vitest";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
-  makeConfig,
+  makeClub,
   makePilot,
-  makeRound,
   makeUser,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import {
+  buildRound,
+  type BuildSlotSpec,
+} from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 
 export type SlotSeed = {
@@ -44,42 +46,66 @@ export async function seedRegistrationRound(
 ): Promise<RegistrationContext> {
   resetAllBuckets();
   const clubId = options.team?.club.id ?? randomUUID();
-  await makeConfig({ maxPilotsInTeam: options.maxPilotsInTeam ?? 3 });
+  const club = await makeClub({
+    id: clubId,
+    name: options.team?.club.name ?? "Test Club",
+  });
   const pilot = await makePilot({
     firstName: options.pilotOverrides?.firstName ?? "Ava",
     lastName: options.pilotOverrides?.lastName ?? "Pilot",
-    clubId,
+    clubId: club.id,
   });
-  pilot.seasonClubs = [
-    { seasonYear: 2026, clubId, clubName: "Test Club" },
-  ];
-  await writePrivateJson(`pilots/${pilot.id}.json`, pilot);
   const { user } = await makeUser({
     roles: ["Pilot"],
     pilotId: pilot.id,
-    clubId,
+    clubId: club.id,
   });
 
-  const seededSlots = options.teamSlots?.map((slot) => ({
-    placeInTeam: slot.placeInTeam,
-    pilotId: slot.pilotId === "self" ? pilot.id : slot.pilotId,
-  }));
-  const team = options.team ?? makeTeam(clubId, "Test Team", seededSlots);
-  if (options.team) {
-    options.team.club = { id: clubId, name: "Test Club" };
+  const requestedSlots: readonly SlotSeed[] = options.teamSlots
+    ?? options.team?.pilots.map((slot) => ({
+      placeInTeam: slot.placeInTeam,
+      pilotId: slot.status === "Filled" ? slot.pilotId : null,
+    }))
+    ?? [];
+  const maxPlace = requestedSlots.reduce(
+    (highest, slot) => Math.max(highest, slot.placeInTeam),
+    0,
+  );
+  const slots: BuildSlotSpec[] = [];
+  for (let place = 1; place <= maxPlace; place += 1) {
+    const requested = requestedSlots.find((slot) => slot.placeInTeam === place);
+    if (!requested || requested.pilotId === null) {
+      slots.push({ empty: true });
+    } else if (requested.pilotId === "self") {
+      slots.push({ pilot, unsnapshotted: true });
+    } else {
+      slots.push({});
+    }
   }
 
-  const round = await makeRound({
+  const built = await buildRound({
+    state: options.roundStatus ?? "Confirmed",
     date: "2026-06-09",
-    status: options.roundStatus ?? "Confirmed",
     seasonYear: 2026,
-    organisingClubId: clubId,
-    organisingClubName: "Test Club",
-    teams: [team],
+    organisingClub: club,
+    config: {
+      maxPilotsInTeam: options.maxPilotsInTeam ?? Math.max(9, maxPlace),
+    },
+    teams: [
+      {
+        club,
+        teamName: options.team?.teamName ?? "Test Team",
+        slots,
+      },
+    ],
   });
 
+  const round = built.round;
+  const team = round.teams[0];
+  if (!team) throw new Error("seedRegistrationRound: built round has no team");
+
   return {
-    clubId,
+    clubId: club.id,
     pilot,
     userId: user.id,
     email: user.email,

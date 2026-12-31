@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import { BlockBlobClient } from "@azure/storage-blob";
 import type { PureTrackGroup, Round, RoundBrief } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,10 +31,12 @@ vi.mock("../../lib/telemetry.js", () => ({
 import { invokeQueue } from "../../__tests__/helpers/api.js";
 import {
   privateBlobExists,
+  makeClub,
   makePilot,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getRegisteredQueueHandler } from "../../__tests__/helpers/setup.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
@@ -52,77 +53,60 @@ vi.stubGlobal("fetch", fetchMock);
 
 type SeededJob = { readonly roundId: string; readonly attemptId: string };
 
-function slot(pilotId: string): Round["teams"][number]["pilots"][number] {
-  return {
-    placeInTeam: 1,
-    isScoring: true,
-    status: "Filled",
-    accountedFor: false,
-    signToFly: true,
-    noScore: false,
-    pilotPoints: 0,
-    pilotId,
-    snapshot: null,
-    flight: null,
-  };
-}
-
 async function seedJob(requestedBy?: string): Promise<SeededJob> {
-  const roundId = randomUUID();
-  const pilot = await makePilot();
-  const pilotId = pilot.id;
-  const attemptId = randomUUID();
-  const round: Round = {
-    id: roundId,
+  const club = await makeClub({ name: "North Club" });
+  const pilot = await makePilot({ firstName: "Pure", lastName: "Track", clubId: club.id });
+  await writePrivateJson(`pilots/${pilot.id}.json`, { ...pilot, pureTrackId: 123 });
+  const built = await buildRound({
+    state: "Locked",
     date: "2026-06-09",
-    status: "Locked",
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    season: { year: 2026 },
-    teams: [{
-      id: "team-1",
-      teamName: "Alpha",
-      club: { id: "club-1", name: "North Club" },
-      score: 0,
-      pilots: [slot(pilotId)],
-      pureTrackGroupId: 11,
-      pureTrackGroupSlug: "old-team",
-    }],
-    pureTrack: {
-      status: "pending",
-      attemptId,
-      updatedAt: new Date().toISOString(),
-      ...(requestedBy === undefined ? {} : { requestedBy }),
-    },
-    pureTrackGroupId: 10,
-    pureTrackGroupName: "Old round",
-    pureTrackGroupSlug: "old-round",
-    scoring: {
-      taskMaxPoints: 1000,
-      clubsAttendingCount: 1,
-      clubsAttendingFactor: 0.5,
-      minDistanceFlightCount: 0,
-      minDistanceFactor: 0,
-      maxPointsForRound: 0,
-      maxPilotScoreInRound: 0,
-      maxTeamScore: 0,
-      maxPilotScoresCountedPerTeam: 4,
-      leagueRoundScoresCounted: 6,
-      pilotFactors: { "Club Pilot": 1, Pilot: 1, "Advanced Pilot": 1 },
-      wingFactors: {
-        "EN A": 1,
-        "EN B": 1,
-        "EN C": 1,
-        "EN C 2-liner": 1,
-        "EN D": 1,
-        "EN D 2-liner": 1,
-      },
-      teams: [],
-      scoredAt: "2026-07-13T00:00:00.000Z",
-    },
+    seasonYear: 2026,
+    organisingClub: club,
+    siteName: "Milk Hill",
+    teams: [{ club, teamName: "Alpha", slots: [{ pilot }] }],
+  });
+  const roundId = built.id;
+  const team = built.round.teams[0];
+  const attemptId = built.round.pureTrack?.attemptId ?? randomUUID();
+  if (!team) throw new Error("seedJob: built round has no team");
+  const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
+  if (!round) throw new Error(`seedJob: round ${roundId} missing`);
+  round.pureTrack = {
+    status: "pending",
+    attemptId,
+    updatedAt: new Date().toISOString(),
+    ...(requestedBy === undefined ? {} : { requestedBy }),
   };
+  round.pureTrackGroupId = 10;
+  round.pureTrackGroupName = "Old round";
+  round.pureTrackGroupSlug = "old-round";
+  round.teams[0].pureTrackGroupId = 11;
+  round.teams[0].pureTrackGroupSlug = "old-team";
+  round.scoring = {
+    taskMaxPoints: 1000,
+    clubsAttendingCount: 1,
+    clubsAttendingFactor: 0.5,
+    minDistanceFlightCount: 0,
+    minDistanceFactor: 0,
+    maxPointsForRound: 0,
+    maxPilotScoreInRound: 0,
+    maxTeamScore: 0,
+    maxPilotScoresCountedPerTeam: 4,
+    leagueRoundScoresCounted: 6,
+    pilotFactors: { "Club Pilot": 1, Pilot: 1, "Advanced Pilot": 1 },
+    wingFactors: {
+      "EN A": 1,
+      "EN B": 1,
+      "EN C": 1,
+      "EN C 2-liner": 1,
+      "EN D": 1,
+      "EN D 2-liner": 1,
+    },
+    teams: [],
+    scoredAt: "2026-07-13T00:00:00.000Z",
+  };
+  // raw round fixture: pending PureTrack attempt, echoes and scoring snapshot
+  await writePrivateJson(`rounds/${roundId}.json`, round);
   const brief: RoundBrief = {
     roundId,
     generatedAt: new Date().toISOString(),
@@ -138,14 +122,12 @@ async function seedJob(requestedBy?: string): Promise<SeededJob> {
     pureTrackGroupName: "Old round",
     pureTrackGroupSlug: "old-round",
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
   await writePrivateJson(`round-briefs/${roundId}.json`, brief);
-  await writePrivateJson(`pilots/${pilotId}.json`, { ...pilot, pureTrackId: 123 });
   await writePrivateJson("puretrack-groups/old-round.json", {
     id: "old-round",
     name: "Old round",
     slug: "old-round",
-    pilotIds: [pilotId],
+    pilotIds: [pilot.id],
     roundId,
     createdAt: new Date().toISOString(),
     externalId: "10",
@@ -154,13 +136,16 @@ async function seedJob(requestedBy?: string): Promise<SeededJob> {
     id: "old-team",
     name: "Old team",
     slug: "old-team",
-    pilotIds: [pilotId],
+    pilotIds: [pilot.id],
     roundId,
-    teamId: "team-1",
+    teamId: team.id,
     createdAt: new Date().toISOString(),
     externalId: "11",
   });
   await writePrivateJson(`signatures/${roundId}/proof.json`, { signed: true });
+  queueMock.enqueue.mockClear();
+  queueMock.reflect.mockClear();
+  telemetryMock.trackEvent.mockClear();
   return { roundId, attemptId };
 }
 
@@ -279,8 +264,23 @@ describe("pureTrackGroups queue consumer", () => {
     // Given
     const job = await seedJob();
     const storageError = Object.assign(new Error("injected storage failure"), { statusCode: 500 });
-    const downloadSpy = vi.spyOn(BlockBlobClient.prototype, "downloadToBuffer")
-      .mockRejectedValueOnce(storageError);
+    const originalGetContainerClient = blob.getContainerClient;
+    const downloadSpy = vi
+      .spyOn(blob, "getContainerClient")
+      .mockImplementation((kind) => {
+        const container = originalGetContainerClient(kind);
+        if (kind !== "private") return container;
+        const wrapped = Object.create(container) as typeof container;
+        Reflect.set(wrapped, "getBlockBlobClient", (path: string) => {
+          const client = container.getBlockBlobClient(path);
+          const wrappedClient = Object.create(client) as typeof client;
+          Reflect.set(wrappedClient, "downloadToBuffer", () =>
+            Promise.reject(storageError),
+          );
+          return wrappedClient;
+        });
+        return wrapped;
+      });
     mockSuccessfulUpstream();
 
     // When
@@ -335,6 +335,7 @@ describe("pureTrackGroups queue consumer", () => {
     const job = await seedJob();
     const round = await readPrivateJson<Round>(`rounds/${job.roundId}.json`);
     if (round === null) throw new Error("Seeded round disappeared");
+    // raw round fixture: PureTrack attempt/echo content override
     await writePrivateJson(`rounds/${job.roundId}.json`, {
       ...round,
       pureTrack: { ...round.pureTrack, status: "processing" },
@@ -356,6 +357,7 @@ describe("pureTrackGroups queue consumer", () => {
     const job = await seedJob();
     const round = await readPrivateJson<Round>(`rounds/${job.roundId}.json`);
     if (round === null) throw new Error("Seeded round disappeared");
+    // raw round fixture: PureTrack attempt/echo content override
     await writePrivateJson(`rounds/${job.roundId}.json`, {
       ...round,
       pureTrack: { ...round.pureTrack, status: "processing" },
@@ -378,6 +380,7 @@ describe("pureTrackGroups queue consumer", () => {
       if (importCount !== 2) return;
       const round = await readPrivateJson<Round>(`rounds/${job.roundId}.json`);
       if (round === null) throw new Error("Seeded round disappeared");
+      // raw round fixture: PureTrack attempt/echo content override
       await writePrivateJson(`rounds/${job.roundId}.json`, {
         ...round,
         pureTrack: { status: "pending", attemptId: "replacement", updatedAt: new Date().toISOString() },
@@ -531,6 +534,7 @@ describe("pureTrackGroups queue consumer", () => {
     let roundReadCount = 0;
     const readSpy = vi.spyOn(blobJson, "readJson").mockImplementation(async (client, schema, path) => {
       if (path === `rounds/${job.roundId}.json` && ++roundReadCount === 2) {
+        // raw round fixture: PureTrack attempt/echo content override
         await writePrivateJson(path, {
           ...originalRound,
           pureTrack: {

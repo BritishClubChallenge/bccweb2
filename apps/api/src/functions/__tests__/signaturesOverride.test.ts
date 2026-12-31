@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { Round, RoundBrief, Signature, SignToFlyWording } from "@bccweb/types";
+import type { Round, Signature } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
-import { makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { ensureSignToFlyWording, makeClub, makeUser, readPrivateJson } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import { signaturePath, writeSignature } from "../../lib/signTofly/ledger.js";
-import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
 import { reflectRoundSignToFly } from "../../lib/signTofly/reflect.js";
 import { enqueueSignToFlyReflect } from "../../lib/queue.js";
 
@@ -165,43 +165,20 @@ interface SignContext {
 }
 
 async function seedSignableRound(overrides: { status?: Round["status"] } = {}): Promise<SignContext> {
-  await seedWording();
-  const pilotId = randomUUID();
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const clubId = randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status: overrides.status ?? "BriefComplete",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year: 2026 },
-    teams: [{
-      id: teamId,
-      teamName: "A",
-      club: { id: clubId, name: "Test Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: 1,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId,
-        snapshot: null,
-        flight: null,
-      }],
-    }],
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await seedBrief(roundId, 1);
-  return { roundId, teamId, pilotId, clubId };
+  await ensureSignToFlyWording();
+  const club = await makeClub({ name: "Test Club" });
+  const built = await buildRound({
+    state: overrides.status ?? "BriefComplete",
+    organisingClub: club,
+    siteName: "Milk Hill",
+    teams: [{ club, teamName: "A", slots: [{}] }],
+  });
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) {
+    throw new Error("seedSignableRound: built round is missing team/pilot");
+  }
+  return { roundId: built.id, teamId: team.id, pilotId, clubId: club.id };
 }
 
 async function overrideSign(
@@ -225,38 +202,6 @@ async function overrideSign(
       },
     }),
   );
-}
-
-async function seedWording(): Promise<void> {
-  const markdown = "Sign to fly wording";
-  const wording: SignToFlyWording = {
-    version: 1,
-    hash: createHash("sha256").update(markdown, "utf8").digest("hex"),
-    markdown,
-    createdAt: new Date().toISOString(),
-    createdBy: "vitest",
-  };
-  await writePrivateJson("sign-to-fly/wording/1.json", wording);
-  await writePrivateJson("sign-to-fly/wording/active.json", { activeVersion: 1 });
-}
-
-// Frozen brief: override path shares signOwnSlot's G2 hash gate.
-async function seedBrief(roundId: string, version: number): Promise<void> {
-  const brief: RoundBrief & { version: number } = {
-    roundId,
-    version,
-    generatedAt: new Date().toISOString(),
-    date: "2026-06-09",
-    siteName: "Milk Hill",
-    briefingTime: "10:00",
-    landByTime: "18:00",
-    checkInByTime: "19:00",
-    windSpeedDirection: `W ${version}`,
-    imagePaths: [],
-    teams: [],
-  };
-  brief.hash = computeBriefHash(brief);
-  await writePrivateJson(`round-briefs/${roundId}.json`, brief);
 }
 
 function makePilotSignature(ctx: SignContext): Signature {

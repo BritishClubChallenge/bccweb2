@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
-import type { Round, RoundBrief, Team } from "@bccweb/types";
-import { makeClubTeam, makeRound, makeSite, writePrivateJson } from "../../__tests__/helpers/seed.js";
-import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
-import { writeSignature } from "../../lib/signTofly/ledger.js";
+import type { Round, Team } from "@bccweb/types";
+import { makeClubTeam, makeSite } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import type { CallSiteCase } from "./issue8EvidenceHarness.js";
 import { crossClubCoord } from "./issue8EvidenceHarness.js";
 import {
@@ -12,103 +11,16 @@ import {
   seedPilotSeasonClubAssignment,
 } from "./issue8EvidenceFixtures.js";
 
-// Builds a Locked round with a Filled pilot AND a current-version signature so
-// the cross-club 403 path is exercised (no business mutation). Mirrors
-// issue8EvidenceFixtures.roundWithFlight — keep the two locked-fixture
-// constructions consistent so a future reader sees the same shape.
 async function seedLockedRoundWithSignedFilledSlot(
   teamName: string,
   clubName: string
-): Promise<{ round: { id: string }; team: Team }> {
-  const clubId = randomUUID();
-  const teamId = randomUUID();
-  const roundId = randomUUID();
-  const siteId = randomUUID();
-  const date = "2026-06-09";
-  const pilotId = randomUUID();
-  const team: Team = {
-    id: teamId,
-    teamName,
-    club: { id: clubId, name: clubName },
-    score: 0,
-    pilots: [
-      {
-        placeInTeam: 1,
-        pilotId,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        snapshot: { wingClass: "EN B", pilotRating: "Pilot" },
-        flight: null,
-      },
-    ],
-  };
-  const brief: RoundBrief & { version: number } = {
-    roundId,
-    version: 1,
-    generatedAt: "2026-06-01T08:00:00.000Z",
-    date,
-    siteName: `${clubName} Site`,
-    teams: [],
-    windSpeedDirection: "W 10kt",
-  };
-  brief.hash = computeBriefHash(brief);
-  const round: Round = {
-    id: roundId,
-    date,
-    status: "Locked" as const,
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: siteId, name: brief.siteName },
-    organisingClub: { id: clubId, name: clubName },
-    season: { year: 2026 },
-    teams: [team],
-    brief: {
-      version: 1,
-      jsonPath: `round-briefs/${roundId}.json`,
-      pdfPath: `round-briefs/${roundId}.pdf`,
-      generatedAt: brief.generatedAt,
-    },
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await writePrivateJson(`round-briefs/${roundId}.json`, brief);
-  await writeSignature({
-    id: randomUUID(),
-    roundId,
-    teamId,
-    place: 1,
-    pilotId,
-    userId: randomUUID(),
-    signedAt: new Date().toISOString(),
-    briefVersion: 1,
-    briefHash: brief.hash,
-    wordingVersion: 1,
-    wordingHash: "issue8-scoped-wording-hash",
-    ip: "203.0.113.2",
-    userAgent: "issue8-scoped-fixture",
-    source: "pilot-self",
+): Promise<{ round: Round; team: Team }> {
+  const built = await buildRound({
+    state: "Locked",
+    organisingClubName: clubName,
+    teams: [{ teamName, clubName, slots: [{}] }],
   });
-  return { round, team };
-}
-
-/**
- * A round organised by another club, parked at `Cancelled` — the only status
- * `uncancelRound` accepts. `roundForOtherClub("Cancelled")` cannot produce one:
- * seed.ts's `transitionRound` only walks the
- * Proposed→Confirmed→BriefComplete→Locked→Complete spine and silently hands back
- * a Proposed round for anything off it, which would leave this row asserting 403
- * over a request that would have 409'd anyway. Forcing the status by blob write
- * is the roundTransitionTable.test.ts `seedRoundAt` idiom.
- */
-async function cancelledRoundForOtherClub(): Promise<Round> {
-  const round = await roundForOtherClub("Proposed");
-  const cancelled: Round = { ...round, status: "Cancelled", isLocked: false };
-  await writePrivateJson(`rounds/${round.id}.json`, cancelled);
-  return cancelled;
+  return { round: built.round, team: built.round.teams[0] };
 }
 
 export const SCOPED_CASES: readonly CallSiteCase[] = [
@@ -134,7 +46,7 @@ export const SCOPED_CASES: readonly CallSiteCase[] = [
   { file: "roundTransitions.ts", handler: "confirmRound", endpoint: "confirmRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await roundForOtherClub("Proposed")).id } } }) },
   { file: "roundTransitions.ts", handler: "reopenBrief", endpoint: "reopenBrief", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await roundForOtherClub("BriefComplete")).id } } }) },
   { file: "roundTransitions.ts", handler: "cancelRound", endpoint: "cancelRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await roundForOtherClub("Confirmed")).id } } }) },
-  { file: "roundTransitions.ts", handler: "uncancelRound", endpoint: "uncancelRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await cancelledRoundForOtherClub()).id } } }) },
+  { file: "roundTransitions.ts", handler: "uncancelRound", endpoint: "uncancelRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await roundForOtherClub("Cancelled")).id } } }) },
   { file: "roundTransitions.ts", handler: "createRound", endpoint: "createRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", body: { date: "2026-06-01", siteId: randomUUID(), seasonYear: 2026, organisingClubId: randomUUID() } } }) },
   { file: "roundTransitions.ts", handler: "updateRound", endpoint: "updateRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "PUT", params: { id: (await roundForOtherClub("Proposed")).id }, body: { maxTeams: 4 } } }) },
   { file: "roundTransitions.ts", handler: "briefCompleteRound", endpoint: "briefCompleteRound", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "POST", params: { id: (await roundForOtherClub("Confirmed")).id } } }) },
@@ -145,5 +57,5 @@ export const SCOPED_CASES: readonly CallSiteCase[] = [
   { file: "sites.ts", handler: "updateSite", endpoint: "updateSite", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "PUT", params: { id: (await makeSite({ clubId: randomUUID() })).id }, body: { parkingW3W: "///nope.nope.nope" } } }) },
   { file: "sites.ts", handler: "deleteSite", endpoint: "deleteSite", tier: "standard", forbiddenKind: "coord-scope", setup: async () => ({ forbidden: await crossClubCoord(), request: { method: "DELETE", params: { id: (await makeSite({ clubId: randomUUID() })).id } } }) },
   { file: "teams.ts", handler: "updateAccounted", endpoint: "updateAccounted", tier: "standard", forbiddenKind: "coord-scope", setup: async () => { const { round, team } = await seedLockedRoundWithSignedFilledSlot("Acct Team", "Acct Club"); return { forbidden: await crossClubCoord(), request: { method: "PUT", params: { id: round.id, teamId: team.id, place: "1" }, body: { accountedFor: true } } }; } },
-  { file: "teamsCaptain.ts", handler: "setTeamCaptain", endpoint: "setTeamCaptain", tier: "standard", forbiddenKind: "coord-scope", setup: async () => { const clubId = randomUUID(); const round = await makeRound({ organisingClubId: clubId, teams: [{ id: "t1", club: { id: clubId, name: "Other" }, teamName: "T", score: 0, captainPilotId: null, pilots: [] }] }); return { forbidden: await crossClubCoord(), request: { method: "PUT", params: { id: round.id, teamId: "t1" }, body: { pilotId: null } } }; } },
+  { file: "teamsCaptain.ts", handler: "setTeamCaptain", endpoint: "setTeamCaptain", tier: "standard", forbiddenKind: "coord-scope", setup: async () => { const built = await buildRound({ state: "Proposed", organisingClubName: "Other", teams: [{ teamName: "T", slots: [] }] }); return { forbidden: await crossClubCoord(), request: { method: "PUT", params: { id: built.id, teamId: built.teams[0].id }, body: { pilotId: null } } }; } },
 ];

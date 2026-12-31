@@ -24,13 +24,7 @@ describe("team captain mutation concurrency", () => {
 
   it("Locked round: 409 ROUND_LOCKED, captain unchanged", async () => {
     resetAllBuckets();
-    const { round, team, pilot } = await seedRoundWithTeam();
-    const stored = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    if (stored) {
-      stored.status = "Locked";
-      stored.isLocked = true;
-      await writePrivateJson(`rounds/${round.id}.json`, stored);
-    }
+    const { round, team, pilot } = await seedRoundWithTeam({ status: "Locked" });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await invoke(
       "setTeamCaptain",
@@ -48,13 +42,7 @@ describe("team captain mutation concurrency", () => {
 
   it("Complete round: 409 ROUND_LOCKED", async () => {
     resetAllBuckets();
-    const { round, team, pilot } = await seedRoundWithTeam();
-    const stored = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    if (stored) {
-      stored.status = "Complete";
-      stored.isLocked = true;
-      await writePrivateJson(`rounds/${round.id}.json`, stored);
-    }
+    const { round, team, pilot } = await seedRoundWithTeam({ status: "Complete" });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await invoke(
       "setTeamCaptain",
@@ -70,13 +58,7 @@ describe("team captain mutation concurrency", () => {
 
   it("BriefComplete round (isLocked false): 409 ROUND_LOCKED, captain unchanged", async () => {
     resetAllBuckets();
-    const { round, team, pilot } = await seedRoundWithTeam();
-    const stored = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    if (stored) {
-      stored.status = "BriefComplete";
-      stored.isLocked = false;
-      await writePrivateJson(`rounds/${round.id}.json`, stored);
-    }
+    const { round, team, pilot } = await seedRoundWithTeam({ status: "BriefComplete" });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await invoke(
       "setTeamCaptain",
@@ -128,6 +110,7 @@ describe("team captain mutation concurrency", () => {
           const stored = await readPrivateJson<Round>(roundPath);
           if (stored) {
             stored.teams[0].club.id = randomUUID();
+            // raw round fixture: mid-flight team club change between pre-read and lease read
             await writePrivateJson(roundPath, stored);
           }
         }

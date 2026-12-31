@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { defineConfig } from "vitest/config";
+import { getAzureNonMemoryFiles } from "./src/__tests__/helpers/storageSelection.js";
 
 // blob.test.ts: real 60-70s lease-renewal timing tests.
 // puretrack.test.ts: stubs global fetch and runs slow.
@@ -17,6 +18,9 @@ const INTEGRATION_TESTS = ["src/lib/__tests__/puretrack.integration.test.ts"];
 
 const runIntegration = process.env["VITEST_INTEGRATION"] === "1";
 const runHeavy = process.env["VITEST_HEAVY"] === "1";
+const runMemory = process.env["BCC_TEST_STORAGE"] === "memory";
+
+const azureOnlyFiles = getAzureNonMemoryFiles();
 
 export default defineConfig({
   test: {
@@ -34,7 +38,9 @@ export default defineConfig({
       ? []
       : runHeavy
         ? []
-        : [...HEAVY_TESTS, ...INTEGRATION_TESTS],
+        : runMemory
+          ? [...HEAVY_TESTS, ...INTEGRATION_TESTS, ...azureOnlyFiles]
+          : [...HEAVY_TESTS, ...INTEGRATION_TESTS],
     setupFiles: [
       "src/__tests__/helpers/setup.ts",
       "src/__tests__/helpers/azurite.ts",

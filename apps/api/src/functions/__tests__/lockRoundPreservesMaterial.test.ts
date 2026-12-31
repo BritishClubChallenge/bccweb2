@@ -23,23 +23,16 @@
  *  - a PDF-generation failure is best-effort: the round still reaches Locked.
  */
 
-import { randomUUID } from "node:crypto";
-import type { Pilot, Round, RoundBrief, Season } from "@bccweb/types";
+import type { Round, RoundBrief } from "@bccweb/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
-  makeClub,
-  makeConfig,
-  makePilot,
-  makeSite,
-  makeUser,
   readPrivateJson,
   writePrivateJson,
-  writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { computeBriefHash, MATERIAL_BRIEF_FIELDS } from "../../lib/signTofly/briefVersion.js";
-import { writeSignature } from "../../lib/signTofly/ledger.js";
-import * as pureTrack from "../../lib/puretrack.js";
+import * as pureTrackGroups from "../../lib/puretrackGroups.js";
 
 // ─── External-service mocks (deterministic + no real I/O) ─────────────────────
 const pdfMock = vi.hoisted(() => ({
@@ -151,141 +144,35 @@ interface Ctx {
 }
 
 async function seedBriefCompleteRound(): Promise<Ctx> {
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-  const club = await makeClub({ id: randomUUID(), name: "Lock Test Club" });
-  const site = await makeSite({ id: randomUUID(), name: "Milk Hill", clubId: club.id });
-  await makeConfig({});
-  const pilot = await makePilot({
-    id: randomUUID(),
-    firstName: "Lock",
-    lastName: "Pilot",
-    clubId: club.id,
-  });
-  // Patch pilot with snapshot-able fields so lock can take a snapshot.
-  const patched: Pilot = {
-    ...pilot,
-    bhpaNumber: 12345,
-    helmetColour: "white",
-    harnessType: "pod",
-    harnessColour: "black",
-    wingManufacturer: { id: randomUUID(), name: "Ozone" },
-    wingModel: "Delta",
-    wingColours: "blue",
-    emergencyContactName: "Emergency Contact",
-    emergencyPhoneNumber: "07111222333",
-    medicalInfo: "none",
-    person: { ...pilot.person, phoneNumber: "07999000111" },
-  };
-  await writePrivateJson(`pilots/${pilot.id}.json`, patched);
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId: club.id });
-
-  const teamId = randomUUID();
-  const roundId = randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: `${year}-06-09`,
-    status: "BriefComplete",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: {
-      id: site.id,
-      name: "Milk Hill",
-      parkingW3W: "filled.count.soap",
-      briefingW3W: "brief.count.soap",
-      takeOffW3W: "takeoff.count.soap",
-    },
-    organisingClub: { id: club.id, name: "Lock Test Club" },
-    season: { year },
+  const built = await buildRound({
+    state: "BriefComplete",
+    organisingClubName: "Lock Test Club",
+    siteName: "Milk Hill",
+    siteParkingW3W: "filled.count.soap",
+    siteBriefingW3W: "brief.count.soap",
+    siteTakeOffW3W: "takeoff.count.soap",
     teams: [
       {
-        id: teamId,
         teamName: "Alpha",
-        club: { id: club.id, name: "Lock Test Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId: pilot.id,
-            snapshot: { wingClass: "EN B", pilotRating: "Pilot" },
-            flight: null,
-          },
-        ],
+        clubName: "Lock Test Club",
+        slots: [{ signed: true }],
       },
     ],
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  await writePublicJson(`seasons/${year}.json`, {
-    id: `season-${year}`,
-    year,
-    active: true,
-    rounds: [roundId],
-    leagueTable: [],
-  } satisfies Season);
-  await writePublicJson("rounds.json", [
-    {
-      id: roundId,
-      date: round.date,
-      siteId: site.id,
-      siteName: "Milk Hill",
-      status: round.status,
-      seasonYear: year,
-    },
-  ]);
-
-  // Sign the seeded Filled slot at the current brief version so lockRound's
-  // completeness gate sees a schema-valid signature at the canonical path. The
-  // gate reads every blob under signatures/{roundId}/, so writeSignature is
-  // required; the brief hash here must match the value the test later writes
-  // via frozen(buildBrief()).
-  const seededBrief = {
-    roundId,
-    version: 1,
-    generatedAt: "2026-06-09T08:00:00.000Z",
-    date: `${year}-06-09`,
-    siteName: "Milk Hill",
-    parkingW3W: "filled.count.soap",
-    briefingW3W: "brief.count.soap",
-    takeOffW3W: "takeoff.count.soap",
-    briefingTime: "10:00",
-    checkInByTime: "19:00",
-    landByTime: "18:00",
-    windSpeedDirection: "NW 15kt",
-    teams: [],
-  };
-  const seededBriefHash = computeBriefHash(seededBrief);
-  await writeSignature({
-    id: randomUUID(),
-    roundId,
-    teamId,
-    place: 1,
-    pilotId: pilot.id,
-    userId: admin.id,
-    signedAt: new Date().toISOString(),
-    briefVersion: 1,
-    briefHash: seededBriefHash,
-    wordingVersion: 1,
-    wordingHash: "lock-preserves-material-wording-hash",
-    ip: "203.0.113.4",
-    userAgent: "lock-preserves-material-fixture",
-    source: "pilot-self",
   });
-
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) {
+    throw new Error("seedBriefCompleteRound: built round is missing team/pilot");
+  }
   return {
-    roundId,
-    teamId,
-    pilotId: pilot.id,
-    adminUserId: admin.id,
-    adminEmail: admin.email,
-    clubId: club.id,
-    siteId: site.id,
-    year,
+    roundId: built.id,
+    teamId: team.id,
+    pilotId,
+    adminUserId: built.admin.id,
+    adminEmail: built.admin.email,
+    clubId: built.club!.id,
+    siteId: built.site.id,
+    year: built.seasonYear,
   };
 }
 
@@ -347,7 +234,7 @@ describe("lockRound preserves the frozen material hash while refreshing teams (T
 
   it("keeps briefer-authored material + a byte-stable frozen hash, and repopulates team snapshots", async () => {
     const ctx = await seedBriefCompleteRound();
-    const createPureTrackGroupsSpy = vi.spyOn(pureTrack, "createPureTrackGroups");
+    const createPureTrackGroupsSpy = vi.spyOn(pureTrackGroups, "createPureTrackGroups");
     const brief = frozen(
       buildBrief(ctx, {
         briefersNotes: "Authored briefer notes",

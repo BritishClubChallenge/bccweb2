@@ -34,10 +34,14 @@ Five queue-trigger modules (see the architecture doc for the flows they drive):
   signature checks, then re-scores the matching flight attempt with durable replay
   protection; poison handling marks matching pending attempts as worker-failed.
 
-Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob`, `blobJson`, `blobPath`,
+Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob` (facade),
+`blobStore` + `blobStoreAzure` + `blobStoreMemory` (storage adapter port and its two
+implementations), `queueStoreMemory` (test-only queue producer sink), `blobJson`, `blobPath`,
 `auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
 `rateLimit`, `recompute`, `recordTransaction`, `roundGates`, `roundBrief`, `roundRecord`,
-`roundPaths`, `roundTransitions`, `puretrack`, `teamCaptain`, `briefPdf`, `queue`,
+`roundPaths`, `roundTransitions`, `puretrackApi`, `puretrackGroups`, `puretrackNames`,
+`puretrackPilots`, `puretrackStatus`, `puretrackGuard`, `puretrackRecord`, `teamCaptain`,
+`briefPdf`, `queue`,
 `telemetry` + `telemetryRedactor`, `signTofly/*`.
 
 Round blob access is owned by `lib/roundRecord.ts` with its path leaf `lib/roundPaths.ts`:
@@ -53,7 +57,7 @@ zero round-path literal owners and zero literal prefix listings, the private rou
 `functions/puretrack.ts`, `functions/roundsMutate.ts`, `lib/briefPdf.ts`,
 `lib/puretrackStatus.ts`, `lib/recordTransaction.ts`, `lib/roundBrief.ts`) —
 `lib/puretrackStatus.ts` still leases and reads/writes the round itself through the leaf's
-paths for its status commits — and the single brief-blob reader (`lib/roundBrief.ts`).
+paths for its attempt operations — and the single brief-blob reader (`lib/roundBrief.ts`).
 Multi-record mutations (the round+brief pair and the admin create-pilot endpoint) lease,
 seed, compensate and translate lease conflicts through `lib/recordTransaction.ts`. #283 unified missing-round handling at the migrated
 seams to `404 NOT_FOUND` (`"Round not found"`), produced by the record; read sites detect
@@ -88,21 +92,33 @@ Terraform sets deployed `APP_URL` from the required `app_url` input. Copy the ex
 
 Vitest ([vitest.config.ts](vitest.config.ts)):
 
-- **Per-file Azurite containers**: each test file gets its own `test-data-<rand>` /
-  `test-priv-<rand>`, deleted in `afterAll`. The run's emulator is fresh, so there is
-  no stale state to sweep; files that fully mock the storage SDK opt out of container
-  provisioning via the allowlist in `helpers/azurite.ts`. Isolation must NOT rely on
-  fresh-worker-per-file —
-  `helpers/setup.ts` calls `resetBlobSingletons()` before container creation (contains
-  blast radius: a file crashing mid-lease can't stall the next behind a 30s lease
-  timeout). Test entrypoints run against a private in-memory Azurite started by
-  `scripts/with-azurite.mjs` on dedicated ports (see root AGENTS.md); a direct
-  `npx vitest` falls back to the dev emulator on `:10000` and needs `make azurite`.
+- **Per-file storage mode**: [test-storage-selection.json](test-storage-selection.json)
+  classifies every API test file via `helpers/storageSelection.ts`. Default is
+  **memory** (in-memory blob adapter, no Azurite, no container create/delete, fresh empty
+  store per file via `resetBlobSingletons()`); `azureEmulator` is the exact real-storage
+  allowlist (storage primitives, lease timing, queue receive, HTTP ACL, SDK-spy
+  concurrency suites) which gets per-file `test-data-<rand>` / `test-priv-<rand>`
+  containers created in `beforeAll` and deleted in `afterAll`; `azureMocked` mocks the
+  SDK and performs no emulator I/O. `make test-memory` runs only the memory-selected
+  suites with no emulator. The shared contract suite
+  (`src/lib/__tests__/blobStore.contract.ts`, run by `blobStore.azure.test.ts` and
+  `blobStore.memory.test.ts`) verifies both adapters against the same cases, and
+  `src/lib/__tests__/blobAdapterBoundary.test.ts` pins the SDK-import
+  boundary. Isolation must NOT rely on fresh-worker-per-file — `helpers/azurite.ts`
+  calls `resetBlobSingletons()` in `beforeAll`. Test entrypoints run emulator-selected
+  files against a private in-memory Azurite started by `scripts/with-azurite.mjs` on
+  dedicated ports (see root AGENTS.md); a direct `npx vitest` falls back to the dev
+  emulator on `:10000` and needs `make azurite` for those files.
 - `@azure/functions` is **mocked** — `app.http()` populates a registry; tests invoke via
   `getRegisteredHandler(name)` (queue triggers via `getRegisteredQueueHandler(name)`).
   `email`, `pdf`, `puretrack` are mocked too. `helpers/seed.ts` prefers handlers but uses
-  raw fixture access for bootstrap, controlled ID/team/state overrides, deliberately
-  corrupt negative fixtures, and assertion reads; its banner is the allowlist.
+  raw fixture access for bootstrap, controlled non-round fixture overrides, deliberately
+  corrupt negative fixtures, and assertion reads; its banner is the allowlist. Round
+  lifecycle states and rosters come from `helpers/roundStateBuilder.ts` driving the real
+  handlers (`buildRound`/`validateRoundSpec`), never a literal `Round` document or direct
+  round-blob write. Retained content/negative raw round writes carry a
+  `// raw round fixture: <reason>` marker; `__tests__/roundFixtureGuard.test.ts` pins the
+  exact literal and raw-write exemption allowlists and the Retained raw fixtures register.
 - `fileParallelism: true` (capped at ~50% of CPUs) + `sequence.concurrent: false` —
   test files run in parallel because each provisions its own container namespace; tests
   within a file stay sequential for stable blob state. `sequence.groupOrder: 1` keeps the

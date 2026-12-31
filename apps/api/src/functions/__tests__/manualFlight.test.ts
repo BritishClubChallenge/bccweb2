@@ -10,6 +10,7 @@ import {
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 
 import "../manualFlight.js";
 
@@ -25,63 +26,43 @@ async function seedRound(
   overrides: {
     status?: Round["status"];
     igcPath?: string;
-    organisingClubId?: string;
   } = {},
 ): Promise<RoundCtx> {
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const pilotId = randomUUID();
-  const organisingClubId = overrides.organisingClubId ?? randomUUID();
-  const status = overrides.status ?? "Locked";
+  const built = await buildRound({
+    state: overrides.status ?? "Locked",
+    organisingClubName: "Test Club",
+    siteName: "Milk Hill",
+    teams: [{ teamName: "A", clubName: "Test Club", slots: [{}] }],
+  });
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) throw new Error("seedRound: built round is missing team/pilot");
 
-  const flight: Flight | null = overrides.igcPath
-    ? {
-        id: randomUUID(),
-        distance: 42,
-        scoringType: "XC",
-        score: 10,
-        wingFactor: 0.9,
-        isManualLog: false,
-        igcPath: overrides.igcPath,
-        sanityFlags: [],
-      }
-    : null;
+  if (overrides.igcPath) {
+    const roundPath = `rounds/${built.id}.json`;
+    const stored = await readPrivateJson<Round>(roundPath);
+    if (!stored) throw new Error(`seedRound: round ${built.id} missing`);
+    stored.teams[0].pilots[0].flight = {
+      id: randomUUID(),
+      distance: 42,
+      scoringType: "XC",
+      score: 10,
+      wingFactor: 0.9,
+      isManualLog: false,
+      igcPath: overrides.igcPath,
+      sanityFlags: [],
+    };
+    // raw round fixture: IGC-scored flight content (logFlight has no IGC fields)
+    await writePrivateJson(roundPath, stored);
+  }
 
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status,
-    isLocked: status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: organisingClubId, name: "Test Club" },
-    season: { year: 2026 },
-    teams: [
-      {
-        id: teamId,
-        teamName: "A",
-        club: { id: randomUUID(), name: "Test Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId,
-            snapshot: null,
-            flight,
-          },
-        ],
-      },
-    ],
+  return {
+    roundId: built.id,
+    teamId: team.id,
+    place: 1,
+    pilotId,
+    organisingClubId: built.club!.id,
   };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  return { roundId, teamId, place: 1, pilotId, organisingClubId };
 }
 
 function post(ctx: RoundCtx, userId: string, email: string, body: unknown) {
@@ -141,6 +122,7 @@ describe("recordManualFlight endpoint", () => {
     const round = await readPrivateJson<Round>(`rounds/${ctx.roundId}.json`);
     if (!round) throw new Error("round fixture missing");
     round.teams[0].pilots[0].pilotId = null;
+    // raw round fixture: malformed Filled slot with null pilotId for the negative manual-flight gate
     await writePrivateJson(`rounds/${ctx.roundId}.json`, round);
     const { user } = await makeUser({ roles: ["Admin"] });
 

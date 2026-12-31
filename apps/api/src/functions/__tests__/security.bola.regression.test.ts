@@ -18,7 +18,7 @@
  */
 import { randomUUID } from "crypto";
 import { describe, expect, test } from "vitest";
-import type { PilotSummary, Round, RoundBrief, Team } from "@bccweb/types";
+import type { PilotSummary, Round, RoundBrief } from "@bccweb/types";
 import { invoke, makeAuthRequest } from "../../__tests__/helpers/api.js";
 import {
   makeClub,
@@ -30,6 +30,7 @@ import {
   writePrivateJson,
   writePublicJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { getPrivateBlockBlobClient } from "../../lib/blob.js";
 import "../admin.js";
 import "../authFunctions.js";
@@ -62,9 +63,14 @@ function authReq(
 // ─── Candidate A — cross-club round / team mutation ───────────────────────────
 
 async function seedCrossClubRound() {
-  const year = 9300 + Math.floor(Math.random() * 300);
   const clubA = await makeClub({ name: "Attacker Club A" });
   const clubB = await makeClub({ name: "Organising Club B" });
+  const built = await buildRound({
+    state: "Proposed",
+    organisingClub: clubB,
+    teams: [{ club: clubB, teamName: "Victim Team", slots: [] }],
+  });
+  const year = built.seasonYear;
   await makeClubTeam({
     clubId: clubB.id,
     clubName: clubB.name,
@@ -77,26 +83,6 @@ async function seedCrossClubRound() {
     seasonYear: year,
     teamName: "Visitor Team",
   });
-  const victimTeam: Team = {
-    id: "victim-team",
-    teamName: "Victim Team",
-    club: { id: clubB.id, name: clubB.name },
-    score: 0,
-    pilots: [],
-  };
-  const round: Round = {
-    id: `bola-a-${randomUUID().slice(0, 8)}`,
-    date: "2026-06-15",
-    status: "Proposed",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-a", name: "Site A" },
-    organisingClub: { id: clubB.id, name: clubB.name },
-    season: { year },
-    teams: [victimTeam],
-  };
-  await writePrivateJson(`rounds/${round.id}.json`, round);
   const { user: coordA } = await makeUser({
     roles: ["RoundsCoord"],
     clubId: clubA.id,
@@ -107,7 +93,7 @@ async function seedCrossClubRound() {
     clubId: clubB.id,
     emailVerified: true,
   });
-  return { clubA, clubB, round, coordA, coordB };
+  return { clubA, clubB, round: built.round, coordA, coordB };
 }
 
 describe("BOLA A — cross-club round/team mutation", () => {
@@ -128,13 +114,13 @@ describe("BOLA A — cross-club round/team mutation", () => {
       "removeTeam",
       authReq(coordA, {
         method: "DELETE",
-        params: { id: round.id, teamId: "victim-team" },
+        params: { id: round.id, teamId: round.teams[0].id },
       }),
     );
     expect(removeRes.status).toBe(403);
 
     const after = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    expect(after?.teams.map((t) => t.id)).toEqual(["victim-team"]);
+    expect(after?.teams.map((t) => t.id)).toEqual([round.teams[0].id]);
   });
 
   test("organising-club RoundsCoord can add a team (200)", async () => {
@@ -182,7 +168,7 @@ describe("BOLA A — cross-club round/team mutation", () => {
       "addPilot",
       authReq(coordA, {
         method: "POST",
-        params: { id: round.id, teamId: "victim-team" },
+        params: { id: round.id, teamId: round.teams[0].id },
         body: { pilotId: pilot.id },
       }),
     );
@@ -190,7 +176,7 @@ describe("BOLA A — cross-club round/team mutation", () => {
 
     const after = await readPrivateJson<Round>(`rounds/${round.id}.json`);
     expect(after?.teams.find((t) => t.club.id === clubA.id)?.pilots.map((s) => s.pilotId)).toContain(pilot.id);
-    expect(after?.teams.find((t) => t.id === "victim-team")?.pilots).toHaveLength(0);
+    expect(after?.teams.find((t) => t.id === round.teams[0].id)?.pilots).toHaveLength(0);
   });
 
   test("cross-club RoundsCoord cannot edit a round's brief (403); organising coord can (200)", async () => {
@@ -229,61 +215,28 @@ async function seedLockedRoundWithFlight() {
     lastName: "Pilot",
     clubId: clubB.id,
   });
-  const flightId = `bola-b-flight-${randomUUID().slice(0, 8)}`;
-  const round: Round = {
-    id: `bola-b-${randomUUID().slice(0, 8)}`,
-    date: "2026-06-15",
-    status: "Locked",
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-b", name: "Site B" },
-    organisingClub: { id: clubB.id, name: clubB.name },
-    season: { year: 2026 },
+  const built = await buildRound({
+    state: "Locked",
+    organisingClub: clubB,
     teams: [
       {
-        id: "team-b",
+        club: clubB,
         teamName: "Team B",
-        club: { id: clubB.id, name: clubB.name },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId: victimPilot.id,
-            snapshot: null,
-            flight: {
-              id: flightId,
-              distance: 50,
-              duration: 3600,
-              scoringType: "XC",
-              score: 0,
-              wingFactor: 1,
-              isManualLog: false,
-            },
-          },
-        ],
+        slots: [{ pilot: victimPilot, flight: { distance: 50, duration: 3600, scoringType: "XC" } }],
       },
     ],
-  };
-  await writePrivateJson(`rounds/${round.id}.json`, round);
+  });
+  const flightId = built.teams[0].slots[0].flightId;
+  const pilotUser = built.teams[0].slots[0].pilotUser;
+  if (!flightId || !pilotUser) {
+    throw new Error("seedLockedRoundWithFlight: built round is missing flight or pilot user");
+  }
   const { user: coordA } = await makeUser({
     roles: ["RoundsCoord"],
     clubId: clubA.id,
     emailVerified: true,
   });
-  const { user: victimUser } = await makeUser({
-    roles: ["Pilot"],
-    pilotId: victimPilot.id,
-    clubId: clubB.id,
-    emailVerified: true,
-  });
-  return { round, flightId, coordA, victimUser };
+  return { round: built.round, flightId, coordA, victimUser: pilotUser };
 }
 
 describe("BOLA B — cross-club flight mutation", () => {
@@ -339,49 +292,21 @@ describe("BOLA B — cross-club flight mutation", () => {
 
 async function seedRoundWithSnapshotPii() {
   const orgClubId = randomUUID();
-  const pilot = await makePilot({ firstName: "Snap", lastName: "Pilot" });
-  const round: Round = {
-    id: `bola-c-${randomUUID().slice(0, 8)}`,
-    date: "2026-06-15",
-    status: "Locked",
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-c", name: "Site C" },
-    organisingClub: { id: orgClubId, name: "C Org Club" },
-    season: { year: 2026 },
-    teams: [
-      {
-        id: "team-c",
-        teamName: "Team C",
-        club: { id: orgClubId, name: "C Org Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId: pilot.id,
-            snapshot: {
-              wingClass: "EN B",
-              pilotRating: "Pilot",
-              phoneNumber: "07123 000000",
-              emergencyContactName: "Emergency Person",
-              emergencyPhoneNumber: "07999 111222",
-              medicalInfo: "Type 1 diabetes; carries insulin",
-              helmetColour: "red",
-            },
-            flight: null,
-          },
-        ],
-      },
-    ],
-  };
-  await writePrivateJson(`rounds/${round.id}.json`, round);
+  const orgClub = await makeClub({ id: orgClubId, name: "C Org Club" });
+  const pilot = await makePilot({ firstName: "Snap", lastName: "Pilot", clubId: orgClub.id });
+  await writePrivateJson(`pilots/${pilot.id}.json`, {
+    ...pilot,
+    person: { ...pilot.person, phoneNumber: "07123 000000" },
+    emergencyContactName: "Emergency Person",
+    emergencyPhoneNumber: "07999 111222",
+    medicalInfo: "Type 1 diabetes; carries insulin",
+    helmetColour: "red",
+  });
+  const built = await buildRound({
+    state: "Locked",
+    organisingClub: orgClub,
+    teams: [{ club: orgClub, teamName: "Team C", slots: [{ pilot }] }],
+  });
   const { user: outsider } = await makeUser({
     roles: ["Pilot"],
     pilotId: "00000000-0000-4000-8000-0000000000b2",
@@ -393,7 +318,7 @@ async function seedRoundWithSnapshotPii() {
     clubId: orgClubId,
     emailVerified: true,
   });
-  return { round, outsider, orgCoord };
+  return { round: built.round, outsider, orgCoord };
 }
 
 describe("BOLA C — round snapshot PII disclosure", () => {
@@ -436,41 +361,14 @@ describe("BOLA C — round snapshot PII disclosure", () => {
 
 async function seedRoundWithBrief() {
   const orgClubId = randomUUID();
-  const participant = await makePilot({ firstName: "Brief", lastName: "Flyer" });
-  const round: Round = {
-    id: `bola-d-${randomUUID().slice(0, 8)}`,
-    date: "2026-06-15",
-    status: "Locked",
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: "site-d", name: "Site D" },
-    organisingClub: { id: orgClubId, name: "D Org Club" },
-    season: { year: 2026 },
-    teams: [
-      {
-        id: "team-d",
-        teamName: "Team D",
-        club: { id: orgClubId, name: "D Org Club" },
-        score: 0,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: false,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId: participant.id,
-            snapshot: null,
-            flight: null,
-          },
-        ],
-      },
-    ],
-  };
-  await writePrivateJson(`rounds/${round.id}.json`, round);
+  const orgClub = await makeClub({ id: orgClubId, name: "D Org Club" });
+  const participant = await makePilot({ firstName: "Brief", lastName: "Flyer", clubId: orgClub.id });
+  const built = await buildRound({
+    state: "Locked",
+    organisingClub: orgClub,
+    teams: [{ club: orgClub, teamName: "Team D", slots: [{ pilot: participant }] }],
+  });
+  const round = built.round;
 
   const brief: RoundBrief = {
     roundId: round.id,

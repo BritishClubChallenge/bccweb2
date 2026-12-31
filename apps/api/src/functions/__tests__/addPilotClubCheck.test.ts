@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "crypto";
-import type { Club, Pilot, Round, Team } from "@bccweb/types";
+import type { Pilot, Round } from "@bccweb/types";
 import { describe, expect, test } from "vitest";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
   makeClub,
-  makeClubTeam,
   makePilot,
-  makeRound,
   makeUser,
   readPrivateJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../teams.js";
 
 interface AddPilotErrorBody {
@@ -36,23 +35,14 @@ function authReq(
   });
 }
 
-function teamForClub(club: Club, teamName: string): Team {
-  return {
-    id: randomUUID(),
-    teamName,
-    club: { id: club.id, name: club.name },
-    score: 0,
-    pilots: [],
-  };
-}
-
-async function seedRoundWithTeam(options: { status?: Round["status"]; teams?: Team[] } = {}) {
-  const seasonYear = 3_000 + Math.floor(Math.random() * 6_000);
+async function seedRoundWithTeam(options: { status?: Round["status"] } = {}) {
   const club = await makeClub({ name: `Add Pilot Club ${randomUUID().slice(0, 8)}` });
-  await makeClubTeam({ clubId: club.id, clubName: club.name, seasonYear, teamName: "Alpha" });
-  const team = options.teams?.[0] ?? teamForClub(club, "Alpha");
-  const round = await makeRound({ seasonYear, status: options.status, teams: options.teams ?? [team] });
-  return { club, round, team };
+  const built = await buildRound({
+    state: options.status ?? "Proposed",
+    organisingClub: club,
+    teams: [{ club, teamName: "Alpha", slots: [] }],
+  });
+  return { club, round: built.round, team: built.round.teams[0] };
 }
 
 async function addPilot(user: { id: string; email: string }, roundId: string, teamId: string, pilotId: string) {
@@ -152,26 +142,18 @@ describe("POST /api/rounds/{id}/teams/{teamId}/pilots club membership gate", () 
   });
 
   test("rejects a pilot already filled elsewhere and leaves that slot unchanged", async () => {
-    const seasonYear = 3_000 + Math.floor(Math.random() * 6_000);
     const club = await makeClub({ name: `Double Club ${randomUUID().slice(0, 8)}` });
-    await makeClubTeam({ clubId: club.id, clubName: club.name, seasonYear, teamName: "Alpha" });
-    await makeClubTeam({ clubId: club.id, clubName: club.name, seasonYear, teamName: "Beta" });
     const pilot = await makePilot({ clubId: club.id, firstName: "Already", lastName: "Booked" });
-    const targetTeam = teamForClub(club, "Alpha");
-    const existingTeam = teamForClub(club, "Beta");
-    existingTeam.pilots.push({
-      placeInTeam: 1,
-      isScoring: true,
-      status: "Filled",
-      accountedFor: false,
-      signToFly: false,
-      noScore: false,
-      pilotPoints: 0,
-      pilotId: pilot.id,
-      snapshot: null,
-      flight: null,
+    const built = await buildRound({
+      state: "Proposed",
+      organisingClub: club,
+      teams: [
+        { club, teamName: "Alpha", slots: [] },
+        { club, teamName: "Beta", slots: [{ pilot }] },
+      ],
     });
-    const round = await makeRound({ seasonYear, teams: [targetTeam, existingTeam] });
+    const round = built.round;
+    const targetTeam = round.teams.find((team) => team.teamName === "Alpha")!;
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: club.id });
     const beforeSlot = (await readRound(round.id)).teams[1]?.pilots[0];
 

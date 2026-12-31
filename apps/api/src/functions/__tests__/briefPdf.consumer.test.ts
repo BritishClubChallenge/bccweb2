@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { Round, RoundBrief } from "@bccweb/types";
 
@@ -25,6 +24,8 @@ import {
 import { getPrivateBlobClient } from "../../lib/blob.js";
 import { readJson } from "../../lib/blobJson.js";
 import { RoundSchema } from "@bccweb/schemas";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
+import { setBriefPdfStatus } from "../../lib/briefPdf.js";
 
 import "../briefPdf.js";
 
@@ -37,28 +38,6 @@ interface SeededBriefPdfJob {
   readonly roundId: string;
   readonly briefVersion: number;
   readonly pdfAttemptId: string;
-}
-
-function makeRound(roundId: string, pdfAttemptId: string, pdfStatus: "pending" | "processing" | "ready" | "failed" = "pending"): Round {
-  return {
-    id: roundId,
-    date: "2026-06-09",
-    status: "Locked",
-    isLocked: true,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    season: { year: 2026 },
-    teams: [],
-    brief: {
-      version: VERSION,
-      jsonPath: `round-briefs/${roundId}.json`,
-      pdfPath: `round-briefs/${roundId}.pdf`,
-      generatedAt: "2026-06-01T08:00:00.000Z",
-      pdfStatus,
-      pdfAttemptId,
-    },
-  };
 }
 
 function makeBrief(roundId: string): RoundBrief {
@@ -77,9 +56,10 @@ async function seedJob(opts: {
   readonly attemptId?: string;
   readonly status?: "pending" | "processing" | "ready" | "failed";
 } = {}): Promise<SeededBriefPdfJob> {
-  const roundId = randomUUID();
   const pdfAttemptId = opts.attemptId ?? "A";
-  await writePrivateJson(`rounds/${roundId}.json`, makeRound(roundId, pdfAttemptId, opts.status));
+  const built = await buildRound({ state: "Locked" });
+  const roundId = built.id;
+  await setBriefPdfStatus(roundId, opts.status ?? "pending", { newAttemptId: pdfAttemptId });
   await writePrivateJson(`round-briefs/${roundId}.json`, makeBrief(roundId));
   return { roundId, briefVersion: VERSION, pdfAttemptId };
 }

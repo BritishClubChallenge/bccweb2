@@ -35,20 +35,19 @@ import {
   deleteGroups,
   listMyGroups,
   PureTrackDeleteError,
-} from "../lib/puretrack.js";
+} from "../lib/puretrackApi.js";
 import {
   acquirePureTrackMutationGuard,
   assertPureTrackGuardOwned,
-  PURETRACK_STALE_GUARD_MS,
   releasePureTrackGuard,
 } from "../lib/puretrackGuard.js";
 import { isCoord } from "../lib/roundAuth.js";
 import { roundsPrefix } from "../lib/roundPaths.js";
 import { readRoundOrInternalError } from "../lib/roundRecord.js";
-import { mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
+import { markPureTrackFailed, mutatePureTrackEchoes, requestPureTrackAttempt } from "../lib/puretrackStatus.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
 import { enqueuePureTrackGroupJob } from "../lib/queue.js";
-import { getBlobServiceClient } from "../lib/storageClients.js";
+import { getContainerClient } from "../lib/blob.js";
 
 const DeletePureTrackGroupsBodySchema = z.object({
   // The 10m host budget reserves 60s for reconciliation after three fixed 60s
@@ -65,13 +64,8 @@ function isAdmin(roles: string[]): boolean {
 
 // ─── Private container accessor (listing only) ────────────────────────────────
 
-function getPrivateContainerClient() {
-  const name = process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private";
-  return getBlobServiceClient().getContainerClient(name);
-}
-
 async function listPureTrackGroupsForRound(roundId: string): Promise<PureTrackGroup[]> {
-  const container = getPrivateContainerClient();
+  const container = getContainerClient("private");
   const groups: PureTrackGroup[] = [];
 
   for await (const item of container.listBlobsFlat({ prefix: "puretrack-groups/" })) {
@@ -102,7 +96,7 @@ type PureTrackRecordRef = {
 };
 
 async function listPureTrackRecordRefs(ids: ReadonlySet<number>): Promise<PureTrackRecordRef[]> {
-  const container = getPrivateContainerClient();
+  const container = getContainerClient("private");
   const records: PureTrackRecordRef[] = [];
   for await (const item of container.listBlobsFlat({ prefix: "puretrack-groups/" })) {
     if (!item.name.endsWith(".json")) continue;
@@ -126,7 +120,7 @@ async function listPureTrackRecordRefs(ids: ReadonlySet<number>): Promise<PureTr
 }
 
 async function listRoundsWithPureTrackEchoes(ids: ReadonlySet<number>): Promise<string[]> {
-  const container = getPrivateContainerClient();
+  const container = getContainerClient("private");
   const roundIds = new Set<string>();
   for await (const item of container.listBlobsFlat({ prefix: roundsPrefix() })) {
     if (!item.name.endsWith(".json")) continue;
@@ -185,7 +179,7 @@ async function clearDeletedPureTrackState(ids: readonly number[]): Promise<void>
       return changed;
     });
   }
-  const container = getPrivateContainerClient();
+  const container = getContainerClient("private");
   await Promise.all(records.map((record) => container.getBlobClient(record.path).deleteIfExists()));
 }
 
@@ -211,12 +205,9 @@ async function createPureTrackGroupsHandler(
   await mutationRateLimit(req, caller, "createPureTrackGroups", "heavy");
 
   const attemptId = randomUUID();
-  const { updated, previousStatus } = await setPureTrackStatus(id, "pending", {
-    newAttemptId: attemptId,
+  const { updated, previousStatus } = await requestPureTrackAttempt(id, {
+    attemptId,
     requestedBy: caller.userId,
-    requireRoundStatuses: ["Locked", "Complete"],
-    rejectStatuses: ["pending", "processing"],
-    supersedeRejectedAfterMs: PURETRACK_STALE_GUARD_MS,
   });
   if (!updated) {
     if (previousStatus === "pending" || previousStatus === "processing") {
@@ -236,11 +227,7 @@ async function createPureTrackGroupsHandler(
   try {
     await enqueuePureTrackGroupJob({ roundId: id, attemptId });
   } catch (error: unknown) {
-    await setPureTrackStatus(id, "failed", {
-      error: "enqueue_failed",
-      expectAttemptId: attemptId,
-      fromStatuses: ["pending", "processing"],
-    }).catch(() => {});
+    await markPureTrackFailed(id, { attemptId, error: "enqueue_failed" }).catch(() => {});
     throw error;
   }
 

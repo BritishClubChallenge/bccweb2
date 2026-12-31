@@ -136,7 +136,8 @@ sidecar under `.mise/locks/`, which is committed and pinned by digest in `mise.l
 | ---------------- | ------------------------------------------------------------------------- |
 | `make build`     | Full build in dependency order. Prefer over `npm run build`.              |
 | `make typecheck` | `tsc --noEmit` across all workspaces.                                     |
-| `make test`      | `vitest run` (workspace mode). Owns a fresh in-memory Azurite for API tests. |
+| `make test`      | `vitest run` (workspace mode). Owns a fresh in-memory Azurite for the emulator-selected API tests. |
+| `make test-memory` | Memory-selected API suites only, with no Azurite/queue server (in-memory blob adapter). |
 | `make test-heavy`| The 3 excluded heavy API tests (see Testing), with their own emulator.     |
 | `make dev`       | Full stack natively (Azurite + API + Web); Ctrl-C stops everything.       |
 | `make azurite`   | Azurite alone, in-memory (`--inMemoryPersistence --skipApiVersionCheck`), for the 3-terminal workflow. |
@@ -294,8 +295,14 @@ the WingClass break-glass order, `DATA_SHAPE_INVALID`, and the `bootstrapAdmin`
 allowlisted-exception rule are detailed in
 [packages/schemas/AGENTS.md](packages/schemas/AGENTS.md) and the architecture doc — test
 raw access in `apps/api/src/__tests__/helpers/seed.ts` is limited to its banner's
-allowlist: bootstrap, controlled fixture overrides, deliberately corrupt fixtures, and
-assertion reads. Any new category must update its banner and that section.
+allowlist: bootstrap, controlled non-round fixture overrides, deliberately corrupt
+fixtures, and assertion reads. Round lifecycle states and rosters in tests come from
+`roundStateBuilder` driving the real handlers — never a literal `Round` document or a
+direct round-blob write; retained content/negative raw round writes carry a
+`// raw round fixture: <reason>` marker and are pinned by
+`apps/api/src/__tests__/roundFixtureGuard.test.ts` together with the exact low-level
+literal/raw exemption allowlists. Any new category must update the banner and this
+section.
 
 ## API (`apps/api`)
 
@@ -340,9 +347,13 @@ documented rationale in the PR + an entry here.
 
 ## Testing — Critical Gotchas
 
-**Vitest 4.1.9** (root devDep). Root [`vitest.config.ts`](vitest.config.ts) `test.projects`
-covers `packages/{scoring,types,schemas}` + `apps/{api,web}`. API-specific gotchas
-(per-file Azurite containers, mocked `@azure/functions`, heavy/integration exclusions):
+**Vitest 4.1.12** (root devDep). Root [`vitest.config.ts`](vitest.config.ts) `test.projects`
+covers `packages/{scoring,types,schemas}` + `apps/{api,web}`. API tests select a storage
+mode per file from `apps/api/test-storage-selection.json`: default **memory** (in-memory
+blob adapter, no emulator), with explicit `azureEmulator` (real Azurite for genuine
+storage/lease/queue/HTTP-ACL/SDK-spy suites) and `azureMocked` allowlists. `make
+test-memory` runs only the memory-selected suites offline. API-specific gotchas,
+mocked `@azure/functions`, heavy/integration exclusions:
 [apps/api/AGENTS.md](apps/api/AGENTS.md). Web tests use `jsdom` +
 `@testing-library/react`; aliases `@bccweb/types` to `packages/types/src` (no rebuild
 needed). **E2E**: Playwright vs `E2E_BASE_URL` (default `:5173`); CI: 2 retries,

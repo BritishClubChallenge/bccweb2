@@ -43,6 +43,11 @@ typecheck: ## Typecheck all workspaces (incl. test-only tsconfig where present)
 test: ## Run all tests (managed in-memory Azurite for API tests)
 	node scripts/with-azurite.mjs -- npx vitest run
 
+# Run the memory-selected API suites with no Azurite process (in-memory blob adapter).
+.PHONY: test-memory
+test-memory: ## Run memory-selected API suites with no emulator
+	BCC_TEST_STORAGE=memory npx vitest run --project @bccweb/api
+
 # Run the heavy/slow API lib tests excluded from 'make test'. Records runtime.
 .PHONY: test-heavy
 test-heavy:

@@ -6,7 +6,8 @@ import type { HttpResponseInit } from "@azure/functions";
 import type { Round } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import { writeEvidence } from "../../__tests__/helpers/evidence.js";
-import { makeRound, makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { makeClub, makeUser, readPrivateJson, writePrivateJson } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 
 function randomIp(): string {
@@ -25,13 +26,12 @@ async function captureEvidence(name: string, res: HttpResponseInit) {
   await writeEvidence(name, JSON.stringify({ status: res.status, jsonBody: res.jsonBody }, null, 2));
 }
 
-async function makeIdleLockedRound(roundId: string, organisingClubId: string): Promise<void> {
-  const round = await makeRound({ id: roundId, organisingClubId });
-  await writePrivateJson(`rounds/${roundId}.json`, {
-    ...round,
-    status: "Locked",
-    isLocked: true,
-  });
+async function makeIdleLockedRound(organisingClubId: string): Promise<string> {
+  const club = await makeClub({ id: organisingClubId, name: "Test Club" });
+  vi.mocked(enqueuePureTrackGroupJob).mockRejectedValueOnce(new Error("idle fixture"));
+  const built = await buildRound({ state: "Locked", organisingClub: club });
+  vi.mocked(enqueuePureTrackGroupJob).mockClear();
+  return built.id;
 }
 
 describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
@@ -41,8 +41,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
   });
 
   it("Admin allowed cross-club", async () => {
-    const roundId = randomUUID();
-    await makeIdleLockedRound(roundId, randomUUID());
+    const roundId = await makeIdleLockedRound(randomUUID());
     const { user } = await makeUser({ roles: ["Admin"] });
     const req = makeAuthRequest(user.id, user.email, { method: "POST", params: { id: roundId } });
 
@@ -62,8 +61,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
 
   it("RoundsCoord allowed own club", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeIdleLockedRound(roundId, clubId);
+    const roundId = await makeIdleLockedRound(clubId);
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId });
     const req = makeAuthRequest(user.id, user.email, { method: "POST", params: { id: roundId } });
 
@@ -80,8 +78,8 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
 
   it("returns CONFLICT for a Proposed round", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeRound({ id: roundId, status: "Proposed", organisingClubId: clubId });
+    const club = await makeClub({ id: clubId, name: "Test Club" });
+    const roundId = (await buildRound({ state: "Proposed", organisingClub: club })).id;
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId });
     const req = makeAuthRequest(user.id, user.email, { method: "POST", params: { id: roundId } });
 
@@ -94,8 +92,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
 
   it("returns PURETRACK_IN_PROGRESS when a job is already pending", async () => {
     const clubId = randomUUID();
-    const roundId = randomUUID();
-    await makeIdleLockedRound(roundId, clubId);
+    const roundId = await makeIdleLockedRound(clubId);
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId });
     const req = makeAuthRequest(user.id, user.email, { method: "POST", params: { id: roundId } });
     await invoke("createPureTrackGroups", req);
@@ -110,11 +107,11 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
   it("supersedes and enqueues a stale pending attempt with a fresh attempt id", async () => {
     // Given
     const clubId = randomUUID();
-    const roundId = randomUUID();
     const staleAttemptId = randomUUID();
-    await makeIdleLockedRound(roundId, clubId);
+    const roundId = await makeIdleLockedRound(clubId);
     const round = await readPrivateJson<Round>(`rounds/${roundId}.json`);
     if (round === null) throw new Error("Seeded round disappeared");
+    // raw round fixture: stale pending PureTrack attempt older than the supersede window
     await writePrivateJson(`rounds/${roundId}.json`, {
       ...round,
       pureTrack: {
@@ -144,8 +141,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
   });
 
   it("RoundsCoord blocked cross-club 403", async () => {
-    const roundId = randomUUID();
-    await makeIdleLockedRound(roundId, randomUUID());
+    const roundId = await makeIdleLockedRound(randomUUID());
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: randomUUID() });
     const req = makeAuthRequest(user.id, user.email, { method: "POST", params: { id: roundId } });
 
@@ -164,8 +160,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
     // Drain coordA's heavy bucket (capacity=5) with 5 own-club POSTs that pass
     // the scope check and consume one token each.
     for (let i = 0; i < 5; i += 1) {
-      const ownRoundId = randomUUID();
-      await makeIdleLockedRound(ownRoundId, clubA);
+      const ownRoundId = await makeIdleLockedRound(clubA);
       const drainReq = makeAuthRequest(coordA.id, coordA.email, {
         method: "POST",
         params: { id: ownRoundId },
@@ -176,8 +171,7 @@ describe("POST /api/rounds/{id}/puretrack/create-groups scoping", () => {
     }
 
     // A round organised by a different club — coordA must not touch it.
-    const crossRoundId = randomUUID();
-    await makeIdleLockedRound(crossRoundId, randomUUID());
+    const crossRoundId = await makeIdleLockedRound(randomUUID());
 
     const req = makeAuthRequest(coordA.id, coordA.email, {
       method: "POST",

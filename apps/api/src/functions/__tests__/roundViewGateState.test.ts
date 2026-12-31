@@ -18,113 +18,16 @@
  */
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PilotSlot, Round, RoundBrief, Signature } from "@bccweb/types";
+import type { Round, RoundBrief } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
-import { makeUser, writePrivateJson } from "../../__tests__/helpers/seed.js";
-import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
-import { writeSignature } from "../../lib/signTofly/ledger.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
+import {
+  makeUser,
+  readPrivateJson,
+  writePrivateJson,
+} from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../rounds.js";
-
-interface SeedSlot {
-  placeInTeam: number;
-  status: PilotSlot["status"];
-  pilotId: string | null;
-  accountedFor: boolean;
-  signToFly?: boolean;
-}
-
-interface SeedTeam {
-  teamId: string;
-  teamName: string;
-  pilots: SeedSlot[];
-}
-
-async function seedRound(opts: {
-  status: Round["status"];
-  teams: SeedTeam[];
-  clubId?: string;
-}): Promise<{ roundId: string; clubId: string }> {
-  const roundId = randomUUID();
-  const clubId = opts.clubId ?? randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status: opts.status,
-    isLocked: opts.status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year: 2026 },
-    teams: opts.teams.map((t) => ({
-      id: t.teamId,
-      teamName: t.teamName,
-      club: { id: clubId, name: t.teamName },
-      score: 0,
-      captainPilotId: null,
-      pilots: t.pilots.map((p) => ({
-        placeInTeam: p.placeInTeam,
-        isScoring: true,
-        status: p.status,
-        accountedFor: p.accountedFor,
-        signToFly: p.signToFly ?? false,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId: p.pilotId,
-        snapshot: null,
-        flight: null,
-      })),
-    })),
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  return { roundId, clubId };
-}
-
-function makeBrief(roundId: string, version: number): RoundBrief {
-  const brief: RoundBrief = {
-    roundId,
-    generatedAt: "2026-06-01T08:00:00.000Z",
-    date: "2026-06-09",
-    siteName: "Milk Hill",
-    version,
-    teams: [],
-  };
-  return { ...brief, hash: computeBriefHash(brief) };
-}
-
-async function seedBrief(roundId: string, version: number): Promise<RoundBrief> {
-  const brief = makeBrief(roundId, version);
-  await writePrivateJson(`round-briefs/${roundId}.json`, brief);
-  return brief;
-}
-
-async function seedSignature(opts: {
-  roundId: string;
-  teamId: string;
-  place: number;
-  pilotId: string;
-  userId: string;
-  briefVersion: number;
-  briefHash: string;
-}): Promise<void> {
-  const signature: Signature = {
-    id: randomUUID(),
-    roundId: opts.roundId,
-    teamId: opts.teamId,
-    place: opts.place,
-    pilotId: opts.pilotId,
-    userId: opts.userId,
-    signedAt: new Date().toISOString(),
-    briefVersion: opts.briefVersion,
-    briefHash: opts.briefHash,
-    wordingVersion: 1,
-    wordingHash: "wording-hash",
-    ip: "203.0.113.1",
-    userAgent: "vitest",
-    source: "pilot-self",
-  };
-  await writeSignature(signature);
-}
 
 async function getRound(
   roundId: string,
@@ -141,24 +44,28 @@ async function getRound(
   return res.jsonBody as Record<string, unknown>;
 }
 
+function adminReq(
+  user: { id: string; email: string },
+  options: Parameters<typeof makeAuthRequest>[2],
+) {
+  return makeAuthRequest(user.id, user.email, options);
+}
+
 describe("getRoundById — gateState (#281)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
   it("A: BriefComplete with an unsigned Filled slot -> gateState.lock lists it, complete is null", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    await seedBrief(roundId, 1);
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
+    const teamId = built.teams[0].id;
+    const pilotId = built.teams[0].slots[0].pilotId!;
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect(body.gateState).toEqual({
       lock: { code: "SIGNATURES_INCOMPLETE", slots: [{ teamId, teamName: "Alpha", placeInTeam: 1, pilotId }] },
@@ -174,54 +81,49 @@ describe("getRoundById — gateState (#281)", () => {
   });
 
   it("B: BriefComplete with every Filled slot signed at the brief's version -> lock is null", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
-    });
-    const brief = await seedBrief(roundId, 1);
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
-    await seedSignature({
-      roundId,
-      teamId,
-      place: 1,
-      pilotId,
-      userId: user.id,
-      briefVersion: 1,
-      briefHash: brief.hash!,
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{ signed: true }] }],
     });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: unknown }).lock).toBeNull();
   });
 
   it("C: a signature at an older brief version does not count -> the slot is listed", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{ signed: true }] }],
     });
-    // Brief is now version 2; the signature is for version 1.
-    const brief = await seedBrief(roundId, 2);
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
-    await seedSignature({
-      roundId,
-      teamId,
-      place: 1,
-      pilotId,
-      userId: user.id,
-      briefVersion: 1,
-      briefHash: brief.hash!,
-    });
+    const teamId = built.teams[0].id;
+    const pilotId = built.teams[0].slots[0].pilotId!;
 
-    const body = await getRound(roundId, user);
+    // Reopen, make a material brief edit and freeze again: the brief bumps to
+    // version 2, leaving the version-1 signature stale.
+    const reopen = await invoke(
+      "reopenBrief",
+      adminReq(built.admin, { method: "POST", params: { id: built.id } }),
+    );
+    expect(reopen.status).toBe(200);
+    const edit = await invoke(
+      "updateRoundBrief",
+      adminReq(built.admin, {
+        method: "PUT",
+        params: { id: built.id },
+        body: { windSpeedDirection: "W 20kt" },
+      }),
+    );
+    expect(edit.status).toBe(200);
+    const freeze = await invoke(
+      "briefCompleteRound",
+      adminReq(built.admin, { method: "POST", params: { id: built.id } }),
+    );
+    expect(freeze.status).toBe(200);
+
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: { code: string; slots: unknown[] } }).lock).toEqual({
       code: "SIGNATURES_INCOMPLETE",
@@ -230,54 +132,48 @@ describe("getRoundById — gateState (#281)", () => {
   });
 
   it("D: materialized signToFly:true with no ledger signature still blocks (the flag is not the gate)", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        {
-          teamId,
-          teamName: "Alpha",
-          pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false, signToFly: true }],
-        },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    await seedBrief(roundId, 1);
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
+    const path = `rounds/${built.id}.json`;
+    const stored = await readPrivateJson<Round>(path);
+    if (!stored) throw new Error(`Round ${built.id} missing`);
+    stored.teams[0].pilots[0].signToFly = true;
+    // raw round fixture: materialized signToFly flag with no ledger signature
+    await writePrivateJson(path, stored);
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: { code: string } }).lock.code).toBe("SIGNATURES_INCOMPLETE");
   });
 
   it("E: no brief blob -> lock is null, still 200", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
+    await getPrivateContainer()
+      .getBlobClient(`round-briefs/${built.id}.json`)
+      .deleteIfExists();
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: unknown }).lock).toBeNull();
   });
 
   it("F: Locked with an unaccounted Filled slot -> gateState.complete lists it, lock is null", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "Locked",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "Locked",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
+    const teamId = built.teams[0].id;
+    const pilotId = built.teams[0].slots[0].pilotId!;
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect(body.gateState).toEqual({
       lock: null,
@@ -289,32 +185,32 @@ describe("getRoundById — gateState (#281)", () => {
   });
 
   it("G: Locked with every Filled slot accounted for -> complete is null", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "Locked",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: true }] },
-      ],
+    const built = await buildRound({
+      state: "Locked",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{ accountedFor: true }] }],
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { complete: unknown }).complete).toBeNull();
   });
 
   it("H: an occupied slot with no pilot is listed with pilotId:null", async () => {
-    const teamId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "Locked",
-      teams: [
-        { teamId, teamName: "Bravo", pilots: [{ placeInTeam: 2, status: "Filled", pilotId: null, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "Locked",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Bravo", slots: [{ accountedFor: true }, {}] }],
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
+    const teamId = built.teams[0].id;
+    const path = `rounds/${built.id}.json`;
+    const stored = await readPrivateJson<Round>(path);
+    if (!stored) throw new Error(`Round ${built.id} missing`);
+    stored.teams[0].pilots[1].pilotId = null;
+    // raw round fixture: malformed Filled slot with null pilotId for the negative complete gate
+    await writePrivateJson(path, stored);
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { complete: { slots: unknown[] } }).complete.slots).toEqual([
       { teamId, teamName: "Bravo", placeInTeam: 2, pilotId: null },
@@ -322,94 +218,72 @@ describe("getRoundById — gateState (#281)", () => {
   });
 
   it("I: Proposed (neither action offered) -> { lock: null, complete: null }", async () => {
-    const { roundId, clubId } = await seedRound({
-      status: "Proposed",
-      teams: [
-        {
-          teamId: randomUUID(),
-          teamName: "Alpha",
-          pilots: [{ placeInTeam: 1, status: "Filled", pilotId: randomUUID(), accountedFor: false }],
-        },
-      ],
+    const built = await buildRound({
+      state: "Proposed",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect(body.gateState).toEqual({ lock: null, complete: null });
   });
 
   it("J: a Pilot-role caller gets no gateState key", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    await seedBrief(roundId, 1);
-    const { user } = await makeUser({ roles: ["Pilot"], clubId });
+    const { user } = await makeUser({ roles: ["Pilot"], clubId: built.club!.id });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, user);
 
     expect(body).not.toHaveProperty("gateState");
   });
 
   it("K: a RoundsCoord of another club gets no gateState key", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    await seedBrief(roundId, 1);
     const { user } = await makeUser({ roles: ["RoundsCoord"], clubId: randomUUID() });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, user);
 
     expect(body).not.toHaveProperty("gateState");
   });
 
   it("L: a malformed ledger blob degrades lock to null, still 200, logs once", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    await seedBrief(roundId, 1);
-    await writePrivateJson(`signatures/${roundId}/broken.json`, { nope: true });
+    await writePrivateJson(`signatures/${built.id}/broken.json`, { nope: true });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: unknown }).lock).toBeNull();
     expect(errorSpy).toHaveBeenCalledTimes(1);
   });
 
   it("M: a tampered brief hash leaves lock null (the handler reports BRIEF_HASH_MISMATCH first)", async () => {
-    const teamId = randomUUID();
-    const pilotId = randomUUID();
-    const { roundId, clubId } = await seedRound({
-      status: "BriefComplete",
-      teams: [
-        { teamId, teamName: "Alpha", pilots: [{ placeInTeam: 1, status: "Filled", pilotId, accountedFor: false }] },
-      ],
+    const built = await buildRound({
+      state: "BriefComplete",
+      organisingClubName: "Test Club",
+      teams: [{ teamName: "Alpha", slots: [{}] }],
     });
-    const brief = makeBrief(roundId, 1);
-    await writePrivateJson(`round-briefs/${roundId}.json`, {
+    const brief = await readPrivateJson<RoundBrief>(`round-briefs/${built.id}.json`);
+    if (!brief) throw new Error(`Brief for round ${built.id} missing`);
+    await writePrivateJson(`round-briefs/${built.id}.json`, {
       ...brief,
       hash: "TAMPERED-HASH-DOES-NOT-MATCH-MATERIAL",
     });
-    const { user } = await makeUser({ roles: ["Admin"], clubId });
 
-    const body = await getRound(roundId, user);
+    const body = await getRound(built.id, built.admin);
 
     expect((body.gateState as { lock: unknown }).lock).toBeNull();
   });

@@ -39,6 +39,7 @@ import {
   readPublicJson,
   writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 
 // ─── Control state (vi.hoisted so the mocks below can close over it) ─────────
 
@@ -230,64 +231,36 @@ async function seedCompletable(
   opts: { status?: RoundStatus; accounted?: boolean } = {},
 ): Promise<Ctx> {
   const status = opts.status ?? "Locked";
-  const year = 3000 + Math.floor(Math.random() * 6_000);
-  const clubId = randomUUID();
-  const pilotId = randomUUID();
-  const teamId = randomUUID();
-  const roundId = randomUUID();
-  const { user: admin } = await makeUser({ roles: ["Admin"], clubId });
-
-  const round: Round = {
-    id: roundId,
-    date: `${year}-06-09`,
-    status,
-    isLocked: status === "Locked",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year },
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
     teams: [
       {
-        id: teamId,
         teamName: "Alpha",
-        club: { id: clubId, name: "Test Club" },
-        score: 0,
-        captainPilotId: null,
-        pilots: [
-          {
-            placeInTeam: 1,
-            isScoring: true,
-            status: "Filled",
-            accountedFor: opts.accounted ?? true,
-            signToFly: false,
-            noScore: false,
-            pilotPoints: 0,
-            pilotId,
-            snapshot: null,
-            flight: null,
-          },
+        clubName: "Test Club",
+        slots: [
+          status === "Complete"
+            ? {}
+            : status === "Locked"
+              ? { accountedFor: opts.accounted ?? true }
+              : {},
         ],
       },
     ],
-  };
-
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-
-  // Round-trip guard (completeRoundAccountedFor.test.ts:69-78): catch a
-  // schema heal silently dropping the team/slot before any behaviour
-  // assertion runs.
-  const stored = await readPrivateJson<Round>(`rounds/${roundId}.json`);
-  expect(stored?.teams.length).toBe(1);
-  expect(stored?.teams[0]?.pilots.length).toBe(1);
-
+  });
+  const team = built.round.teams[0];
+  const slot = team.pilots[0];
+  const pilotId = slot.pilotId;
+  if (!team || !pilotId) {
+    throw new Error("seedCompletable: built round is missing its team/pilot");
+  }
   return {
-    roundId,
+    roundId: built.id,
     pilotId,
-    teamId,
-    clubId,
-    year,
-    admin: { id: admin.id, email: admin.email },
+    teamId: team.id,
+    clubId: built.club!.id,
+    year: built.seasonYear,
+    admin: built.admin,
   };
 }
 
@@ -515,6 +488,7 @@ describe("completeRound contract characterisation (issue 276, red-first)", () =>
 
     control.beforeLease = async (p) => {
       const r = await readPrivateJson<Round>(p);
+      // raw round fixture: mid-flight racing status change to Complete
       await writePrivateJson(p, { ...r!, status: "Complete" });
     };
 
@@ -556,6 +530,7 @@ describe("completeRound contract characterisation (issue 276, red-first)", () =>
 
     control.beforeLease = async (p) => {
       const r = (await readPrivateJson<Round>(p))!;
+      // raw round fixture: mid-flight racing accounted-for flip
       await writePrivateJson(p, {
         ...r,
         teams: r.teams.map((t) => ({
@@ -577,6 +552,7 @@ describe("completeRound contract characterisation (issue 276, red-first)", () =>
 
     control.beforeLease = async (p) => {
       const r = (await readPrivateJson<Round>(p))!;
+      // raw round fixture: mid-flight racing accounted-for flip
       await writePrivateJson(p, {
         ...r,
         teams: r.teams.map((t) => ({

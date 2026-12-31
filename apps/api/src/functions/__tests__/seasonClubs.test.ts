@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { ClubTeam, SeasonClub, Team } from "@bccweb/types";
+import type { ClubTeam, SeasonClub } from "@bccweb/types";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
-import { makeClub, makeConfig, makeRound, makeUser, readPrivateJson } from "../../__tests__/helpers/seed.js";
+import { makeClub, makeConfig, makeUser, readPrivateJson } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../seasonClubs.js";
 
 describe("season club admin endpoints", () => {
@@ -83,7 +84,12 @@ describe("season club admin endpoints", () => {
       body: { clubId: club.id, numTeams: 1, acceptTsCs: true },
     }));
     const { seasonClub } = created.jsonBody as { seasonClub: SeasonClub };
-    await makeRound({ seasonYear: 2029, teams: [makeAssignedTeam(club.id, club.name)] });
+    await buildRound({
+      state: "Proposed",
+      seasonYear: 2029,
+      organisingClub: club,
+      teams: [{ club, teamName: `${club.name} A`, slots: [] }],
+    });
 
     const res = await invoke("deleteSeasonClub", makeAuthRequest(user.id, user.email, {
       method: "DELETE",
@@ -94,13 +100,3 @@ describe("season club admin endpoints", () => {
     expect((res.jsonBody as { code: string }).code).toBe("IN_USE_BY_ROUND");
   });
 });
-
-function makeAssignedTeam(clubId: string, clubName: string): Team {
-  return {
-    id: randomUUID(),
-    teamName: `${clubName} A`,
-    club: { id: clubId, name: clubName },
-    score: 0,
-    pilots: [],
-  };
-}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import type { HttpResponseInit } from "@azure/functions";
-import type { BriefPdfStatus, Round, RoundBrief, RoundStatus, User } from "@bccweb/types";
+import type { BriefPdfStatus, Round, RoundStatus, User } from "@bccweb/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const queueMock = vi.hoisted(() => ({
@@ -35,11 +35,14 @@ vi.mock("../../lib/briefPdf.js", async (importOriginal) => {
 import { getPrivateBlockBlobClient } from "../../lib/blob.js";
 import { enqueueBriefPdf } from "../../lib/queue.js";
 import { invoke, makeAuthRequest, makeRequest } from "../../__tests__/helpers/api.js";
+import { getPrivateContainer } from "../../__tests__/helpers/azurite.js";
 import {
+  makeClub,
   makeUser,
   readPrivateJson,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
+import { setBriefPdfStatus } from "../../lib/briefPdf.js";
 import "../brief.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -58,75 +61,34 @@ function headerValue(res: HttpResponseInit, name: string): string | undefined {
   return (res.headers as Record<string, string> | undefined)?.[name];
 }
 
-function makeRoundFixture(opts: {
-  readonly roundId: string;
-  readonly clubId: string;
-  readonly status: RoundStatus;
-  readonly pdfStatus?: BriefPdfStatus;
-  readonly pdfAttemptId?: string;
-  readonly version?: number;
-}): Round {
-  const version = opts.version ?? 7;
-  return {
-    id: opts.roundId,
-    date: "2026-06-09",
-    status: opts.status,
-    isLocked: opts.status === "Locked" || opts.status === "Complete",
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: opts.clubId, name: "Test Club" },
-    season: { year: 2026 },
-    teams: [],
-    brief: {
-      version,
-      jsonPath: `round-briefs/${opts.roundId}.json`,
-      pdfPath: `round-briefs/${opts.roundId}.pdf`,
-      generatedAt: "2026-06-01T08:00:00.000Z",
-      ...(opts.pdfStatus !== undefined ? { pdfStatus: opts.pdfStatus } : {}),
-      ...(opts.pdfAttemptId !== undefined ? { pdfAttemptId: opts.pdfAttemptId } : {}),
-    },
-  };
-}
-
-function makeBriefFixture(roundId: string, version = 7): RoundBrief {
-  return {
-    roundId,
-    version,
-    generatedAt: "2026-06-01T08:00:00.000Z",
-    date: "2026-06-09",
-    siteName: "Milk Hill",
-    teams: [],
-    windSpeedDirection: "W 10kt",
-  };
-}
-
 async function seedRoundWithBrief(opts: {
   readonly status: RoundStatus;
   readonly clubId?: string;
-  readonly pdfStatus?: BriefPdfStatus;
-  readonly pdfAttemptId?: string;
+  readonly ready?: boolean;
   readonly writeBrief?: boolean;
-  readonly version?: number;
 }): Promise<{ readonly roundId: string; readonly clubId: string; readonly version: number }> {
-  const roundId = randomUUID();
-  const clubId = opts.clubId ?? randomUUID();
-  const version = opts.version ?? 7;
-  await writePrivateJson(
-    `rounds/${roundId}.json`,
-    makeRoundFixture({
-      roundId,
-      clubId,
-      status: opts.status,
-      pdfStatus: opts.pdfStatus,
-      pdfAttemptId: opts.pdfAttemptId,
-      version,
-    }),
-  );
-  if (opts.writeBrief ?? true) {
-    await writePrivateJson(`round-briefs/${roundId}.json`, makeBriefFixture(roundId, version));
+  const club = await makeClub({
+    id: opts.clubId ?? randomUUID(),
+    name: "Test Club",
+  });
+  const built = await buildRound({
+    state: opts.status,
+    organisingClub: club,
+  });
+  if (opts.ready === true) {
+    await setBriefPdfStatus(built.id, "ready");
   }
-  return { roundId, clubId, version };
+  if (opts.writeBrief === false) {
+    await getPrivateContainer()
+      .getBlobClient(`round-briefs/${built.id}.json`)
+      .deleteIfExists();
+  }
+  queueMock.enqueueBriefPdf.mockClear();
+  return {
+    roundId: built.id,
+    clubId: club.id,
+    version: built.round.brief?.version ?? 1,
+  };
 }
 
 async function seedPdf(roundId: string): Promise<void> {
@@ -157,14 +119,13 @@ describe("regenerateRoundBriefPdf", () => {
 
   it("returns 202 for an Admin on a locked round and enqueues a fresh attempt without bumping brief version", async () => {
     // Given
-    const previousAttemptId = randomUUID();
     const { user: admin } = await makeUser({ roles: ["Admin"] });
     const { roundId, version } = await seedRoundWithBrief({
       status: "Locked",
-      pdfStatus: "ready",
-      pdfAttemptId: previousAttemptId,
+      ready: true,
     });
     const before = await readPrivateJson<Round>(`rounds/${roundId}.json`);
+    const previousAttemptId = before?.brief?.pdfAttemptId;
 
     // When
     const res = await regenerate(admin, roundId);
@@ -190,7 +151,7 @@ describe("regenerateRoundBriefPdf", () => {
     // Given
     const clubId = randomUUID();
     const { user: coord } = await makeUser({ roles: ["RoundsCoord"], clubId });
-    const { roundId } = await seedRoundWithBrief({ status: "Complete", clubId, pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Complete", clubId, ready: true });
 
     // When
     const res = await regenerate(coord, roundId);
@@ -203,7 +164,7 @@ describe("regenerateRoundBriefPdf", () => {
   it("rejects RoundsCoord from another club before enqueueing", async () => {
     // Given
     const { user: coord } = await makeUser({ roles: ["RoundsCoord"], clubId: randomUUID() });
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", clubId: randomUUID(), pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", clubId: randomUUID(), ready: true });
 
     // When
     const res = await regenerate(coord, roundId);
@@ -217,7 +178,7 @@ describe("regenerateRoundBriefPdf", () => {
   it("rejects a Pilot before enqueueing", async () => {
     // Given
     const { user: pilot } = await makeUser({ roles: ["Pilot"] });
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", ready: true });
 
     // When
     const res = await regenerate(pilot, roundId);
@@ -230,7 +191,7 @@ describe("regenerateRoundBriefPdf", () => {
 
   it("rejects unauthenticated requests before enqueueing", async () => {
     // Given
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", ready: true });
 
     // When
     const res = await invoke("regenerateRoundBriefPdf", makeRequest({ method: "POST", params: { id: roundId } }));
@@ -245,7 +206,7 @@ describe("regenerateRoundBriefPdf", () => {
     async (status) => {
       // Given
       const { user: admin } = await makeUser({ roles: ["Admin"] });
-      const { roundId } = await seedRoundWithBrief({ status, pdfStatus: "ready" });
+      const { roundId } = await seedRoundWithBrief({ status, ready: true });
 
       // When
       const res = await regenerate(admin, roundId);
@@ -260,7 +221,7 @@ describe("regenerateRoundBriefPdf", () => {
   it("returns 409 when no brief blob exists", async () => {
     // Given
     const { user: admin } = await makeUser({ roles: ["Admin"] });
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus: "ready", writeBrief: false });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", ready: true, writeBrief: false });
 
     // When
     const res = await regenerate(admin, roundId);
@@ -274,7 +235,7 @@ describe("regenerateRoundBriefPdf", () => {
   it("returns 409 and does not enqueue when the guarded status update detects a concurrent unlock", async () => {
     // Given
     const { user: admin } = await makeUser({ roles: ["Admin"] });
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", ready: true });
     briefPdfMock.forceGuardMiss = true;
 
     // When
@@ -288,14 +249,13 @@ describe("regenerateRoundBriefPdf", () => {
 
   it("marks the fresh attempt failed and preserves brief version when enqueue rejects", async () => {
     // Given
-    const previousAttemptId = randomUUID();
     const { user: admin } = await makeUser({ roles: ["Admin"] });
     const { roundId, version } = await seedRoundWithBrief({
       status: "Locked",
-      pdfStatus: "ready",
-      pdfAttemptId: previousAttemptId,
-      version: 11,
+      ready: true,
     });
+    const seeded = await readPrivateJson<Round>(`rounds/${roundId}.json`);
+    const previousAttemptId = seeded?.brief?.pdfAttemptId;
     queueMock.enqueueBriefPdf.mockRejectedValueOnce(new Error("queue down"));
 
     // When
@@ -319,12 +279,14 @@ describe("getRoundBriefPdf freshness gate", () => {
     queueMock.enqueueBriefPdf.mockResolvedValue(undefined);
   });
 
-  it.each(["pending", undefined] satisfies Array<BriefPdfStatus | undefined>)(
+  it.each(["pending", "missing"] satisfies Array<BriefPdfStatus | "missing">)(
     "returns 409 without streaming stale PDF bytes when pdfStatus is %s",
     async (pdfStatus) => {
       // Given
       const { user: admin } = await makeUser({ roles: ["Admin"] });
-      const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus });
+      const { roundId } = pdfStatus === "pending"
+        ? await seedRoundWithBrief({ status: "Locked" })
+        : await seedRoundWithBrief({ status: "Proposed" });
       await seedPdf(roundId);
 
       // When
@@ -340,7 +302,7 @@ describe("getRoundBriefPdf freshness gate", () => {
   it("streams the PDF blob when pdfStatus is ready", async () => {
     // Given
     const { user: admin } = await makeUser({ roles: ["Admin"] });
-    const { roundId } = await seedRoundWithBrief({ status: "Locked", pdfStatus: "ready" });
+    const { roundId } = await seedRoundWithBrief({ status: "Locked", ready: true });
     await seedPdf(roundId);
 
     // When

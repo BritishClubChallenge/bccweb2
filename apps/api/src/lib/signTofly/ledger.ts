@@ -4,13 +4,13 @@ import type { HttpRequest } from "@azure/functions";
 import type { RoundBrief, Signature, SignToFlyWording } from "@bccweb/types";
 import { SignatureLedgerSchema } from "@bccweb/schemas";
 import {
+  getContainerClient,
   getPrivateBlobClient,
   getPrivateBlockBlobClient,
 } from "../blob.js";
 import { readJson } from "../blobJson.js";
 import { trustedClientIp } from "../clientIp.js";
 import { computeBriefHash } from "./briefVersion.js";
-import { getBlobServiceClient } from "../storageClients.js";
 
 export function signaturePath(
   roundId: string,
@@ -74,7 +74,7 @@ export async function listSignaturesForRound(roundId: string): Promise<Signature
   const prefix = `signatures/${roundId}/`;
   const signatures: Signature[] = [];
 
-  for await (const item of getPrivateContainer().listBlobsFlat({ prefix })) {
+  for await (const item of getContainerClient("private").listBlobsFlat({ prefix })) {
     signatures.push(
       await readJson(
         getPrivateBlobClient(item.name),
@@ -96,7 +96,7 @@ export async function listSignaturesForOccupancy(
   const prefix = `${latestSignaturePathPattern(roundId, teamId, place)}${pilotId}-`;
   const signatures: Signature[] = [];
 
-  for await (const item of getPrivateContainer().listBlobsFlat({ prefix })) {
+  for await (const item of getContainerClient("private").listBlobsFlat({ prefix })) {
     signatures.push(
       await readJson(
         getPrivateBlobClient(item.name),
@@ -182,8 +182,3 @@ function isPreconditionFailed(err: unknown): boolean {
   return storageErr.statusCode === 412 || storageErr.statusCode === 409 || storageErr.code === "BlobAlreadyExists";
 }
 
-function getPrivateContainer() {
-  return getBlobServiceClient().getContainerClient(
-    process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private",
-  );
-}

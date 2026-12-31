@@ -3,11 +3,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { HttpResponseInit } from "@azure/functions";
-import type { Round, RoundBrief, Signature, User } from "@bccweb/types";
+import type { Round, User } from "@bccweb/types";
 import { invoke, makeAuthRequest, makeRequest } from "../../__tests__/helpers/api.js";
-import { makeUser, writePrivateJson } from "../../__tests__/helpers/seed.js";
-import { computeBriefHash } from "../../lib/signTofly/briefVersion.js";
-import { writeSignature } from "../../lib/signTofly/ledger.js";
+import { makeUser } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import "../signatures.js";
 
 describe("POST /api/rounds/{roundId}/reflect-sign-to-fly", () => {
@@ -116,86 +115,27 @@ interface ReflectContext {
 async function seedRoundWithCurrentSignature(
   overrides: { readonly status?: Round["status"] } = {},
 ): Promise<ReflectContext> {
-  const roundId = randomUUID();
-  const teamId = randomUUID();
-  const pilotId = randomUUID();
-  const clubId = randomUUID();
-  const round: Round = {
-    id: roundId,
-    date: "2026-06-09",
-    status: overrides.status ?? "BriefComplete",
-    isLocked: false,
-    maxTeams: 8,
-    minimumScore: 0,
-    site: { id: randomUUID(), name: "Milk Hill" },
-    organisingClub: { id: clubId, name: "Test Club" },
-    season: { year: 2026 },
-    teams: [{
-      id: teamId,
-      teamName: "A",
-      club: { id: clubId, name: "Test Club" },
-      score: 0,
-      pilots: [{
-        placeInTeam: 1,
-        isScoring: true,
-        status: "Filled",
-        accountedFor: false,
-        signToFly: false,
-        noScore: false,
-        pilotPoints: 0,
-        pilotId,
-        snapshot: null,
-        flight: null,
-      }],
-    }],
-  };
-  await writePrivateJson(`rounds/${roundId}.json`, round);
-  const briefHash = await seedBrief(roundId, 1);
-  await writeSignature(makeCurrentSignature({ roundId, teamId, pilotId, briefHash }));
-  return { roundId, teamId, pilotId, clubId };
-}
-
-async function seedBrief(roundId: string, version: number): Promise<string> {
-  const brief: RoundBrief & { version: number } = {
-    roundId,
-    version,
-    generatedAt: new Date().toISOString(),
-    date: "2026-06-09",
+  const status = overrides.status ?? "BriefComplete";
+  const built = await buildRound({
+    state: status,
+    organisingClubName: "Test Club",
     siteName: "Milk Hill",
-    briefingTime: "10:00",
-    landByTime: "18:00",
-    checkInByTime: "19:00",
-    windSpeedDirection: `W ${version}`,
-    imagePaths: [],
-    teams: [],
-  };
-  brief.hash = computeBriefHash(brief);
-  await writePrivateJson(`round-briefs/${roundId}.json`, brief);
-  return brief.hash;
-}
-
-function makeCurrentSignature(ctx: {
-  readonly roundId: string;
-  readonly teamId: string;
-  readonly pilotId: string;
-  readonly briefHash: string;
-}): Signature {
-  return {
-    id: randomUUID(),
-    roundId: ctx.roundId,
-    teamId: ctx.teamId,
-    place: 1,
-    pilotId: ctx.pilotId,
-    userId: randomUUID(),
-    signedAt: new Date().toISOString(),
-    briefVersion: 1,
-    briefHash: ctx.briefHash,
-    wordingVersion: 1,
-    wordingHash: "wording-hash",
-    ip: "203.0.113.10",
-    userAgent: "reflect-test-agent",
-    source: "pilot-self",
-  };
+    teams: [
+      {
+        teamName: "A",
+        clubName: "Test Club",
+        slots: [
+          status === "BriefComplete"
+            ? { signed: true, reflect: false }
+            : {},
+        ],
+      },
+    ],
+  });
+  const team = built.round.teams[0];
+  const pilotId = built.teams[0].slots[0].pilotId;
+  if (!team || !pilotId) throw new Error("seedRoundWithCurrentSignature: missing team/pilot");
+  return { roundId: built.id, teamId: team.id, pilotId, clubId: built.club!.id };
 }
 
 function reflect(ctx: ReflectContext, user: User): Promise<HttpResponseInit> {

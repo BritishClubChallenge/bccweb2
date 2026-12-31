@@ -7,7 +7,6 @@ import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
   makeUser,
   readPrivateJson,
-  writePrivateJson,
 } from "../../__tests__/helpers/seed.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import {
@@ -138,14 +137,7 @@ describe("PUT /api/rounds/{id}/teams/{teamId}/captain", () => {
   });
 
   it("pilotId: null clears captain", async () => {
-    const { round, team, pilot } = await seedRoundWithTeam({
-      captainPilotId: "some-prior-captain",
-    });
-    const stored = await readPrivateJson<Round>(`rounds/${round.id}.json`);
-    if (stored) {
-      stored.teams[0].captainPilotId = pilot.id;
-      await writePrivateJson(`rounds/${round.id}.json`, stored);
-    }
+    const { round, team } = await seedRoundWithTeam({ captain: true });
     const { user } = await makeUser({ roles: ["Admin"] });
     const res = await invoke(
       "setTeamCaptain",

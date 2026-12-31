@@ -5,11 +5,12 @@ import type { Round, Team } from "@bccweb/types";
 import { describe, expect, it } from "vitest";
 import { makeAuthRequest, invoke } from "../../__tests__/helpers/api.js";
 import {
+  makeClub,
   makeConfig,
   makePilot,
-  makeRound,
   makeUser,
 } from "../../__tests__/helpers/seed.js";
+import { buildRound } from "../../__tests__/helpers/roundStateBuilder.js";
 import { resetAllBuckets } from "../../lib/rateLimit.js";
 import { randomForwardedFor } from "./teamsCaptain.testHelpers.js";
 import "../teams.js";
@@ -19,18 +20,14 @@ describe("POST /api/rounds/{id}/teams/{teamId}/pilots — positional eligibility
     resetAllBuckets();
     const clubId = randomUUID();
     await makeConfig({ maxPilotsInTeam: 9, maxScoringPilotsInTeam: 6 });
-    const team: Team = {
-      id: randomUUID(),
-      teamName: "Alpha",
-      club: { id: clubId, name: "Test Club" },
-      score: 0,
-      pilots: [],
-    };
-    const round = await makeRound({
-      organisingClubId: clubId,
-      organisingClubName: "Test Club",
-      teams: [team],
+    const club = await makeClub({ id: clubId, name: "Test Club" });
+    const built = await buildRound({
+      state: "Proposed",
+      organisingClub: club,
+      teams: [{ club, teamName: "Alpha", slots: [] }],
     });
+    const round = built.round;
+    const team = built.round.teams[0];
     const { user } = await makeUser({ roles: ["Admin"] });
 
     for (let place = 1; place <= 9; place += 1) {

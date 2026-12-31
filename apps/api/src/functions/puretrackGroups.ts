@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { app, type InvocationContext } from "@azure/functions";
-import type { ContainerClient } from "@azure/storage-blob";
 import { isNotFound } from "../lib/http.js";
 import { acquirePureTrackMutationGuard, assertPureTrackGuardOwned, releasePureTrackGuard, renewPureTrackGuard, type PureTrackMutationGuardHandle } from "../lib/puretrackGuard.js";
-import { authenticate, createPureTrackGroups, deleteGroups, isPureTrackEnabled, listMyGroups, loadPilotPureTrackIds, PureTrackCreateResponseError, PureTrackDeleteError, PureTrackGroupOperationError, type BeforePureTrackOutbound, type PureTrackRoundResult, type PureTrackSession } from "../lib/puretrack.js";
-import { commitPureTrackReady, mutatePureTrackEchoes, setPureTrackStatus } from "../lib/puretrackStatus.js";
+import { authenticate, deleteGroups, listMyGroups, PureTrackCreateResponseError, PureTrackDeleteError, type BeforePureTrackOutbound, type PureTrackSession } from "../lib/puretrackApi.js";
+import { createPureTrackGroups, isPureTrackEnabled, PureTrackGroupOperationError, type PureTrackRoundResult } from "../lib/puretrackGroups.js";
+import { loadPilotPureTrackIds } from "../lib/puretrackPilots.js";
+import { claimPureTrackAttempt, commitPureTrackReady, markPureTrackFailed, markPureTrackReady, mutatePureTrackEchoes, requeuePureTrackAttempt } from "../lib/puretrackStatus.js";
 import { enqueuePureTrackGroupJob, PureTrackGroupJobSchema, type PureTrackGroupJob } from "../lib/queue.js";
 import { parsePureTrackRecord } from "../lib/puretrackRecord.js";
 import { readRound } from "../lib/roundRecord.js";
 import { getTelemetryClient } from "../lib/telemetry.js";
 import { redactObject } from "../lib/telemetryRedactor.js";
-import { getBlobServiceClient } from "../lib/storageClients.js";
+import { getContainerClient } from "../lib/blob.js";
 
 const MAX_DEQUEUE = 5;
-const FINAL_FAILURE_STATUSES = ["pending", "processing"] as const;
 
 type RecordedGroup = { readonly path: string; readonly externalId: number };
 type ActiveJob = {
@@ -40,13 +40,8 @@ function parseQueueMessage(message: unknown): PureTrackGroupJob {
   return PureTrackGroupJobSchema.parse(raw);
 }
 
-function getPrivateContainer(): ContainerClient {
-  const containerName = process.env["BLOB_PRIVATE_CONTAINER_NAME"] ?? "data-private";
-  return getBlobServiceClient().getContainerClient(containerName);
-}
-
 async function listRecordedGroups(roundId: string): Promise<readonly RecordedGroup[]> {
-  const container = getPrivateContainer();
+  const container = getContainerClient("private");
   const records: RecordedGroup[] = [];
   for await (const item of container.listBlobsFlat({ prefix: "puretrack-groups/" })) {
     if (!item.name.endsWith(".json")) continue;
@@ -100,7 +95,7 @@ async function clearDeletedGroups(roundId: string, attemptId: string, ids: reado
   const records = await listRecordedGroups(roundId);
   await Promise.all(records
     .filter((record) => deletedIds.has(record.externalId))
-    .map((record) => getPrivateContainer().getBlobClient(record.path).deleteIfExists()));
+    .map((record) => getContainerClient("private").getBlobClient(record.path).deleteIfExists()));
 }
 
 async function deleteAuthoritativeGroups(active: ActiveJob): Promise<void> {
@@ -200,36 +195,32 @@ export async function handlePureTrackGroupJob(message: unknown, ctx: InvocationC
   try {
     const currentRound = await readRound(job.roundId);
     if (currentRound.pureTrack?.attemptId !== job.attemptId) return;
-    const { updated } = await setPureTrackStatus(job.roundId, "processing", {
-      expectAttemptId: job.attemptId,
-      fromStatuses: ["pending", "processing"],
-      newOwnerToken: guard.handle.ownerToken,
+    const { updated } = await claimPureTrackAttempt(job.roundId, {
+      attemptId: job.attemptId,
+      ownerToken: guard.handle.ownerToken,
     });
     if (!updated) return;
     guard.claimed = true;
     if (!isPureTrackEnabled()) {
-      await setPureTrackStatus(job.roundId, "ready", {
-        expectAttemptId: job.attemptId,
-        expectOwnerToken: guard.handle.ownerToken,
-        fromStatuses: ["processing"],
+      await markPureTrackReady(job.roundId, {
+        attemptId: job.attemptId,
+        ownerToken: guard.handle.ownerToken,
       });
       return;
     }
     await processEnabledJob(job, guard);
   } catch (error: unknown) {
     if (dequeueCount < MAX_DEQUEUE) {
-      await setPureTrackStatus(job.roundId, "pending", {
-        expectAttemptId: job.attemptId,
-        expectOwnerToken: guard.handle.ownerToken,
-        fromStatuses: ["processing"],
+      await requeuePureTrackAttempt(job.roundId, {
+        attemptId: job.attemptId,
+        ownerToken: guard.handle.ownerToken,
       });
       throw error;
     }
-    await setPureTrackStatus(job.roundId, "failed", {
+    await markPureTrackFailed(job.roundId, {
+      attemptId: job.attemptId,
       error: errorCode(error),
-      expectAttemptId: job.attemptId,
-      ...(guard.claimed ? { expectOwnerToken: guard.handle.ownerToken } : {}),
-      fromStatuses: FINAL_FAILURE_STATUSES,
+      ...(guard.claimed ? { ownerToken: guard.handle.ownerToken } : {}),
     });
   } finally {
     await releasePureTrackGuard(guard.handle);
@@ -244,11 +235,7 @@ export async function handlePureTrackGroupPoison(message: unknown): Promise<void
     getTelemetryClient()?.trackEvent({ name: "puretrack.poisonUnparseable", properties: redactObject({ error: errorCode(error) }) as Record<string, unknown> });
     return;
   }
-  await setPureTrackStatus(job.roundId, "failed", {
-    error: "poison",
-    expectAttemptId: job.attemptId,
-    fromStatuses: FINAL_FAILURE_STATUSES,
-  });
+  await markPureTrackFailed(job.roundId, { attemptId: job.attemptId, error: "poison" });
 }
 
 function errorCode(error: unknown): string {

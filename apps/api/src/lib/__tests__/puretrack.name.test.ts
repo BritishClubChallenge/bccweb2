@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it } from "vitest";
-import { roundGroupName, teamGroupName } from "../puretrack.js";
+import { roundGroupName, teamGroupName } from "../puretrackNames.js";
 
 describe("PureTrack group names", () => {
   it("formats round dates without the locale comma", () => {
