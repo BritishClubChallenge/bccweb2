@@ -6,8 +6,8 @@
  * (`rescoreRound.ts`) handlers. Extracted verbatim so a future change (the 404
  * code, pilot-name resolution, slot lookup) is made in exactly one place.
  */
-import type { Config, PilotSlot, Round } from "@bccweb/types";
-import { ConfigSchema, PilotSchema } from "@bccweb/schemas";
+import type { PilotSlot, Round } from "@bccweb/types";
+import { PilotSchema } from "@bccweb/schemas";
 import { getPrivateBlobClient } from "./blob.js";
 import { readJson } from "./blobJson.js";
 
@@ -15,26 +15,6 @@ import { readJson } from "./blobJson.js";
 export function findSlot(round: Round, teamId: string, place: number): PilotSlot | null {
   const team = round.teams.find((candidate) => candidate.id === teamId);
   return team?.pilots.find((slot) => slot.placeInTeam === place) ?? null;
-}
-
-export async function loadConfig(): Promise<Config> {
-  try {
-    return await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-  } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "statusCode" in error &&
-      error.statusCode === 404
-    ) {
-      return ConfigSchema.parse({});
-    }
-    throw error;
-  }
 }
 
 /**

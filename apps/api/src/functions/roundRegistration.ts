@@ -8,13 +8,13 @@ import {
 } from "@azure/functions";
 import { getCallerIdentity, unauthorizedResponse } from "../lib/auth.js";
 import { trustedClientIp } from "../lib/clientIp.js";
+import { readConfig } from "../lib/configRecord.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { pilotClubIdForSeason, ensureSeasonClubRecorded } from "../lib/pilotClub.js";
 import { rateLimit } from "../lib/rateLimit.js";
 import { mutateRoundRetry, readRound } from "../lib/roundRecord.js";
 import {
   ensureNotDoubleBooked,
-  readRegistrationConfig,
   readRegistrationPilot,
 } from "./roundRegistrationData.js";
 import {
@@ -61,7 +61,7 @@ async function registerSelf(
   const body = await parseRegisterBody(req);
   const [round, config] = await Promise.all([
     readRound(roundId),
-    readRegistrationConfig(),
+    readConfig(),
   ]);
   ensureRegistrationOpen(round, "REGISTRATION_CLOSED");
 

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
-import type { Config, Pilot, Round, RoundSummary } from "@bccweb/types";
+import type { Pilot, Round, RoundSummary } from "@bccweb/types";
 import {
-  ConfigSchema,
   PilotSchema,
   RoundSummarySchema,
 } from "@bccweb/schemas";
@@ -33,21 +32,6 @@ export async function readRegistrationPilot(pilotId: string): Promise<Pilot> {
         "PROFILE_INCOMPLETE",
         "Complete your profile first"
       );
-    }
-    throw err;
-  }
-}
-
-export async function readRegistrationConfig(): Promise<Config> {
-  try {
-    return await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json"
-    );
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      return ConfigSchema.parse({});
     }
     throw err;
   }

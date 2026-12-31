@@ -35,7 +35,6 @@ import type {
   RoundStatus,
   Season,
   Site,
-  Config,
   PilotSnapshot,
   RoundBrief,
   BriefTeamEntry,
@@ -48,7 +47,6 @@ import {
   rosterFrozenReason,
 } from "@bccweb/types";
 import {
-  ConfigSchema,
   PilotSchema,
   RoundSchema,
   SeasonSchema,
@@ -62,6 +60,7 @@ import {
   withLease,
 } from "../lib/blob.js";
 import { readJson, writeJson, writePrivateJson } from "../lib/blobJson.js";
+import { readConfig } from "../lib/configRecord.js";
 import { HttpError, withErrorHandler } from "../lib/http.js";
 import { applyRoundWrite } from "../lib/roundTransitions.js";
 import { readRoundOrNull } from "../lib/roundRecord.js";
@@ -94,26 +93,6 @@ export { buildInitialBrief } from "../lib/roundBrief.js";
 const ClubRefSchema = z
   .object({ id: z.string().min(1), name: z.string().min(1) })
   .strip();
-
-async function loadConfig(): Promise<Config> {
-  try {
-    return await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-  } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "statusCode" in error &&
-      error.statusCode === 404
-    ) {
-      return ConfigSchema.parse({});
-    }
-    throw error;
-  }
-}
 
 // ─── POST /api/rounds ─────────────────────────────────────────────────────────
 
@@ -429,7 +408,7 @@ function updateRound(
       if (dateChanged) {
         const { round: scored, derivation } = scoreRoundEnforcingValidation(
           r,
-          await loadConfig(),
+          await readConfig(),
         );
         scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
       }
@@ -923,7 +902,7 @@ function completeRound(
       // executor persists.
       const { round: scored, derivation } = scoreRoundEnforcingValidation(
         round,
-        await loadConfig(),
+        await readConfig(),
       );
       scored.scoring = { scoredAt: new Date().toISOString(), ...derivation };
       scored.isLocked = false;

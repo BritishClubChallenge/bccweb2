@@ -7,12 +7,11 @@ import {
   InvocationContext,
 } from "@azure/functions";
 import { createHash } from "crypto";
-import type { Club, ClubTeam, ClubTeamSummary, Config, SeasonClub } from "@bccweb/types";
+import type { Club, ClubTeam, ClubTeamSummary, SeasonClub } from "@bccweb/types";
 import {
   ClubSchema,
   ClubTeamSchema,
   ClubTeamSummarySchema,
-  ConfigSchema,
   RoundSummarySchema,
   SeasonClubSchema,
 } from "@bccweb/schemas";
@@ -24,6 +23,7 @@ import {
   withPrivateLeaseRenewing,
 } from "../lib/blob.js";
 import { readJson, writeJson, writePrivateJson } from "../lib/blobJson.js";
+import { readConfig } from "../lib/configRecord.js";
 import {
   forbiddenResponse,
   getCallerIdentity,
@@ -108,21 +108,6 @@ function teamSuffix(index: number): string {
     n = Math.floor(n / 26);
   }
   return suffix;
-}
-
-async function readConfig(): Promise<Config> {
-  try {
-    return await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-  } catch (err: unknown) {
-    if ((err as { statusCode?: number }).statusCode === 404) {
-      return ConfigSchema.parse({});
-    }
-    throw err;
-  }
 }
 
 async function readClub(clubId: string): Promise<Club> {
