@@ -14,6 +14,7 @@
     "src/lib/__tests__/blobJson.test.ts",
     "src/lib/__tests__/recordTransaction.test.ts",
     "src/lib/__tests__/roundRecord.test.ts",
+    "src/lib/__tests__/configRecord.test.ts",
     "src/lib/__tests__/recompute.test.ts",
     "src/lib/__tests__/puretrackStatus.test.ts",
     "src/lib/__tests__/puretrackOwnerCas.test.ts",

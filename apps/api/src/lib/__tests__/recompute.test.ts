@@ -41,7 +41,7 @@ vi.mock("../blob.js", async (importOriginal) => {
   };
 });
 
-import * as blobModule from "../blob.js";
+import * as blobJson from "../blobJson.js";
 import { recomputeSeason, updateRoundsIndex } from "../recompute.js";
 
 const restoredSpies: Array<() => void> = [];
@@ -439,10 +439,10 @@ describe("recomputeSeason", () => {
     const seasonBefore = await readPublicJson<Season>(seasonPath);
     expect(await publicBlobExists(`results/${year}.json`)).toBe(false);
     const boom = Object.assign(new Error("transient config read failure"), { statusCode: 503 });
-    const realReadBlob = blobModule.readBlob;
-    vi.spyOn(blobModule, "readBlob").mockImplementation(async (client) => {
-      if (client.name === "config.json") throw boom;
-      return realReadBlob(client);
+    const realReadJson = blobJson.readJson;
+    vi.spyOn(blobJson, "readJson").mockImplementation(async (client, schema, path) => {
+      if (path === "config.json") throw boom;
+      return realReadJson(client, schema, path);
     });
 
     await expect(recomputeSeason(year)).rejects.toBe(boom);
