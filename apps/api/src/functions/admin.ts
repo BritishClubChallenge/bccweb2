@@ -31,6 +31,7 @@ import {
   writeBlob,
 } from "../lib/blob.js";
 import { readJson, writePrivateJson } from "../lib/blobJson.js";
+import { ensureConfig, mutateConfig } from "../lib/configRecord.js";
 import {
   getCallerIdentity,
   unauthorizedResponse,
@@ -159,23 +160,7 @@ async function getConfig(
   if (!caller) return unauthorizedResponse();
   if (!isAdmin(caller.roles)) return forbiddenResponse();
 
-  try {
-    const config = await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-    return { status: 200, jsonBody: config };
-  } catch (err: unknown) {
-    if (statusCodeOf(err) !== 404) throw err;
-  }
-
-  // Virgin store: parse {} → ConfigSchema yields full defaults; persist for
-  // next reader. ensure-create (ifNoneMatch:"*") tolerates concurrent virgin
-  // creates.
-  const defaults = ConfigSchema.parse({});
-  await ensurePrivateBlob("config.json", ConfigSchema, defaults);
-  return { status: 200, jsonBody: defaults };
+  return { status: 200, jsonBody: await ensureConfig() };
 }
 
 // ─── PUT /api/admin/config ────────────────────────────────────────────────────
@@ -215,62 +200,38 @@ async function updateConfig(
   }
   const patch: ConfigPatch = parsed.data;
 
-  let merged: Config = ConfigSchema.parse({});
+  let merged: Config;
   try {
-    await runConfigRmw(patch, (m) => { merged = m; });
+    merged = await mutateConfig((existing) => mergeConfigPatch(existing, patch));
   } catch (err: unknown) {
-    if (statusCodeOf(err) === 404) {
-      // Virgin store: seed defaults so the lease has a blob to attach to,
-      // then retry the RMW once. ensure-create tolerates concurrent virgins.
-      const defaults = ConfigSchema.parse({});
-      await ensurePrivateBlob("config.json", ConfigSchema, defaults);
-      try {
-        await runConfigRmw(patch, (m) => { merged = m; });
-      } catch (retryErr: unknown) {
-        translateLeaseConflict(retryErr);
-      }
-    } else {
-      translateLeaseConflict(err);
-    }
+    translateLeaseConflict(err);
   }
 
   return { status: 200, jsonBody: merged };
 }
 
-async function runConfigRmw(
-  patch: ConfigPatch,
-  onMerged: (merged: Config) => void,
-): Promise<void> {
-  await withPrivateLease("config.json", async (leaseId) => {
-    const existing = await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-    // Deep-merge: each nested factor map merges key-by-key so a partial
-    // sub-map edit keeps untouched siblings (`patch` has no defaults to
-    // hydrate them). The map spreads MUST run after `...patch`, which would
-    // otherwise splice in the partial maps wholesale.
-    const mergedCandidate = {
-      ...existing,
-      ...patch,
-      wingFactors: { ...existing.wingFactors, ...(patch.wingFactors ?? {}) },
-      pilotFactors: { ...existing.pilotFactors, ...(patch.pilotFactors ?? {}) },
-      clubsAttendingFactors: {
-        ...existing.clubsAttendingFactors,
-        ...(patch.clubsAttendingFactors ?? {}),
-      },
-      minDistanceFactors: {
-        ...existing.minDistanceFactors,
-        ...(patch.minDistanceFactors ?? {}),
-      },
-    };
-    // `existing` is already complete, so this only re-affirms the stored blob
-    // is a valid full Config.
-    const merged: Config = ConfigSchema.parse(mergedCandidate);
-    await writePrivateJson("config.json", ConfigSchema, merged, leaseId);
-    onMerged(merged);
-  });
+function mergeConfigPatch(existing: Config, patch: ConfigPatch): Config {
+  // Deep-merge: each nested factor map merges key-by-key so a partial
+  // sub-map edit keeps untouched siblings (`patch` has no defaults to
+  // hydrate them). The map spreads MUST run after `...patch`, which would
+  // otherwise splice in the partial maps wholesale.
+  const mergedCandidate = {
+    ...existing,
+    ...patch,
+    wingFactors: { ...existing.wingFactors, ...(patch.wingFactors ?? {}) },
+    pilotFactors: { ...existing.pilotFactors, ...(patch.pilotFactors ?? {}) },
+    clubsAttendingFactors: {
+      ...existing.clubsAttendingFactors,
+      ...(patch.clubsAttendingFactors ?? {}),
+    },
+    minDistanceFactors: {
+      ...existing.minDistanceFactors,
+      ...(patch.minDistanceFactors ?? {}),
+    },
+  };
+  // `existing` is already complete, so this only re-affirms the stored blob
+  // is a valid full Config.
+  return ConfigSchema.parse(mergedCandidate);
 }
 
 // ─── GET /api/admin/users ─────────────────────────────────────────────────────
