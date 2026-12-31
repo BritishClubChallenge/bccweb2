@@ -201,7 +201,10 @@ _Avoid_: locked (which names one specific state)
 **Fixture**:
 When a round is held, where, who hosts it, and how many teams it has room for. Fixed from the
 moment the brief is delivered — by then everyone is standing on the hill. A round arranged
-wrongly is spotted well beforehand and is cancelled and re-scheduled, never re-pointed.
+wrongly is spotted well beforehand and is cancelled and re-scheduled, never re-pointed. The
+organising club — which decides who may manage the round — is fixed one step earlier: only a
+Proposed round can change organiser, so a Confirmed round has to be cancelled and recreated
+to move it.
 _Avoid_: setup, details, metadata
 
 **Correction**:

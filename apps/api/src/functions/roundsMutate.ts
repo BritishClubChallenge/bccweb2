@@ -350,6 +350,23 @@ function updateRound(
           `Cannot change the round's date, site, organising club or capacity while ${rosterFrozenReason(c.round.status)}`,
         );
       }
+
+      // The organising club decides who may manage the round (roundAuth), so
+      // once a round leaves Proposed the organiser is no longer reassignable
+      // from the edit path — cancel and recreate instead (#300). Truthiness
+      // matches the mutate block so an omitted/empty value is not a change, and
+      // a same-id call stays a 200.
+      if (
+        c.round.status !== "Proposed" &&
+        body.organisingClubId &&
+        body.organisingClubId !== c.round.organisingClub?.id
+      ) {
+        throw new HttpError(
+          409,
+          "CONFLICT",
+          "Cannot change the organising club once the round is confirmed — cancel and recreate the round",
+        );
+      }
     },
     mutate: async (c) => {
       let dateChanged = false;
