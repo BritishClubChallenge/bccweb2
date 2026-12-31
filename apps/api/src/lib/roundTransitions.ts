@@ -560,17 +560,18 @@ async function runRoundWrite<Extra>(
  * The `roundAndBrief` lease strategy (brief-complete): requireId ->
  * requireCoordCaller -> readRoundTranslated -> assertCanManageRound -> scope ->
  * chargeLimiter -> assertFrom -> gate -> [preview returns here] ->
- * mutateRoundWithBrief{ beforeBrief: assertFrom -> mutate({round, brief}) ->
- * `round.status = spec.to` } (the record reads the round, runs beforeBrief,
- * reads the brief, then writes the brief BEFORE the round) ->
- * translateStorageError -> republish -> respond (200).
+ * mutateRoundWithBrief{ beforeBrief: assertCanManageRound again ->
+ * assertFrom -> mutate({round, brief}) -> `round.status = spec.to` } (the
+ * record reads the round, runs beforeBrief, reads the brief, then writes the
+ * brief BEFORE the round) -> translateStorageError -> republish -> respond
+ * (200).
  *
  * The unleased pre-read is what the preview and the real path share; the real
- * path then re-reads the round INSIDE the lease and re-runs `assertFrom` —
- * check-then-act, since the status may have moved between the pre-read and
- * lease acquisition. `assertCanManageRound`, `scope`, the limiter and `gate`
- * run ONCE, in the preamble: club membership is not the race the lease
- * protects against.
+ * path then re-reads the round INSIDE the lease and re-runs
+ * `assertCanManageRound` and `assertFrom` — check-then-act, since both the
+ * status and the organising club (which decides who may manage the round)
+ * may have moved between the pre-read and lease acquisition. `scope`, the
+ * limiter and `gate` still run ONCE, in the preamble.
  *
  * R8 write order (replaces `completeBriefTransaction`, roundsMutate.ts): the
  * BRIEF is written BEFORE the round so a crashed second write never leaves a
@@ -614,7 +615,10 @@ async function runRoundAndBriefWrite<Extra>(
 
   try {
     const leased = await mutateRoundWithBrief(id, {
-      beforeBrief: (round) => assertFrom(spec, round),
+      beforeBrief: (round) => {
+        assertCanManageRound(caller, round);
+        assertFrom(spec, round);
+      },
       mutate: async ({ round, brief }) => {
         const c: RoundWriteContext = { req, ctx, caller, id, round, brief };
         const produced = hooks?.mutate
@@ -637,8 +641,8 @@ async function runRoundAndBriefWrite<Extra>(
  * The `roundAndBriefRollback` lease strategy (lock): requireId ->
  * requireCoordCaller -> readRoundTranslated -> assertCanManageRound -> scope ->
  * chargeLimiter -> assertFrom -> gate -> mutateRoundWithBriefOrRestore(
- * id, name, { beforeBrief: assertFrom -> mutate({round, brief}) ->
- * `round.status = spec.to` }) — the record captures the brief's raw bytes
+ * id, name, { beforeBrief: assertCanManageRound again -> assertFrom ->
+ * mutate({round, brief}) -> `round.status = spec.to` }) — the record captures the brief's raw bytes
  * before the step, writes the BRIEF then the round, and if the round write
  * fails it restores the raw brief bytes under the brief lease (a failed
  * restore emits the cross-blob reconcile event with `operation` = the row
@@ -695,7 +699,10 @@ async function runRoundAndBriefRollbackWrite<Extra>(
 
   try {
     const leased = await mutateRoundWithBriefOrRestore(id, name, {
-      beforeBrief: (round) => assertFrom(spec, round),
+      beforeBrief: (round) => {
+        assertCanManageRound(caller, round);
+        assertFrom(spec, round);
+      },
       mutate: async ({ round, brief }) => {
         const c: RoundWriteContext = { req, ctx, caller, id, round, brief };
         const produced = hooks?.mutate ? await hooks.mutate(c) : (undefined as Extra);
@@ -716,8 +723,9 @@ async function runRoundAndBriefRollbackWrite<Extra>(
 /**
  * The `roundRenewing` lease strategy (complete): requireId ->
  * requireCoordCaller -> readRoundTranslated -> assertCanManageRound -> scope ->
- * chargeLimiter -> assertFrom -> mutateRoundRenewing{ assertFrom -> gate ->
- * mutate -> `round.status = spec.to` } -> translateStorageError ->
+ * chargeLimiter -> assertFrom -> mutateRoundRenewing{ assertCanManageRound
+ * again -> assertFrom -> gate -> mutate -> `round.status = spec.to` } ->
+ * translateStorageError ->
  * afterCommit -> republish -> afterResponse (started, never awaited) ->
  * respond (200). No preview path: `?dryRun=true` is ignored.
  *
@@ -729,9 +737,10 @@ async function runRoundAndBriefRollbackWrite<Extra>(
  * (b) `gate` runs ONLY inside the lease, on the leased read and before
  * `mutate`: complete's accounted-for gate must judge the round it commits and
  * must fire before the config is read.
- * (c) The leased re-read and second `assertFrom` are check-then-act: the
- * status may move between the pre-read and lease acquisition, and `mutate`
- * must score the LEASED read so a racing edit is never stale-overwritten.
+ * (c) The leased re-read, the repeat `assertCanManageRound` and the second
+ * `assertFrom` are check-then-act: the status and the organising club may
+ * move between the pre-read and lease acquisition, and `mutate` must score
+ * the LEASED read so a racing edit is never stale-overwritten.
  * Storage failures translate exactly as the pre-#276 handler's catch did:
  * HttpError passthrough, a vanished blob is 404, anything else 500 INTERNAL.
  */
@@ -756,6 +765,7 @@ async function runRoundRenewingWrite<Extra>(
 
   try {
     const leased = await mutateRoundRenewing(id, async (round) => {
+      assertCanManageRound(caller, round);
       assertFrom(spec, round);
       const c: RoundWriteContext = { req, ctx, caller, id, round };
       if (hooks?.gate) await hooks.gate(c);
@@ -775,9 +785,10 @@ async function runRoundRenewingWrite<Extra>(
 /**
  * The `pureTrackEchoes` lease strategy (unlock): requireId ->
  * requireCoordCaller -> readRoundTranslated -> assertCanManageRound -> scope ->
- * chargeLimiter -> mutateRoundWithPureTrackEchoes(id, step{ [L] assertFrom ->
- * gate -> mutate({round, brief}) -> `round.status = spec.to` }) -> republish
- * -> respond (200).
+ * chargeLimiter -> mutateRoundWithPureTrackEchoes(id, step{
+ * [L] assertCanManageRound again -> assertFrom -> gate ->
+ * mutate({round, brief}) -> `round.status = spec.to` }) -> republish ->
+ * respond (200).
  *
  * Unlike the other strategies this one's record operation DELEGATES the whole
  * lease/read/clone/write/rollback lifecycle to the PureTrack-echoes primitive
@@ -791,11 +802,14 @@ async function runRoundRenewingWrite<Extra>(
  *   lowercase "Internal server error" body), exactly as the hand-rolled
  *   handler behaved (roundsMutate.ts, pre-#277).
  * - There is NO pre-lease status check: the ONLY `assertFrom` runs inside the
- *   step, on the leased clone. The unleased pre-read exists solely to
- *   feed `assertCanManageRound` — it deliberately never gates status, so a
- *   status change between pre-read and lease is caught by the in-lease check,
- *   and the PureTrack-echoes primitive never gets to placeholder-create a
- *   brief for a round that does not exist (the pre-read 404s first).
+ *   step, on the leased clone. The unleased pre-read runs
+ *   `assertCanManageRound` before the limiter (so a wrong-club caller gets
+ *   403 before 429) — it deliberately never gates status, so a status change
+ *   between pre-read and lease is caught by the in-lease check, and the
+ *   PureTrack-echoes primitive never gets to placeholder-create a brief for
+ *   a round that does not exist (the pre-read 404s first). The in-lease step
+ *   repeats `assertCanManageRound` first, on the leased clone, before
+ *   `assertFrom`/`gate`.
  */
 async function runPureTrackEchoesWrite<Extra>(
   req: HttpRequest,
@@ -817,6 +831,7 @@ async function runPureTrackEchoesWrite<Extra>(
   await chargeLimiter(req, caller, spec);
 
   const committed = await mutateRoundWithPureTrackEchoes(id, async ({ round, brief }) => {
+    assertCanManageRound(caller, round);
     assertFrom(spec, round);
     const c: RoundWriteContext = { req, ctx, caller, id, round, brief };
     if (hooks?.gate) await hooks.gate(c);
