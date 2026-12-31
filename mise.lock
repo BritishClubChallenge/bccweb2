@@ -97,6 +97,9 @@ aube = { path = ".mise/locks/npm-typescript-language-server/5.3.0", digest = "sh
 backend = "npm:typescript-language-server"
 specifiers = ["5.3.0"]
 
+[tools."npm:typescript-language-server".provenance]
+repository = "github.com/typescript-language-server/typescript-language-server"
+
 [[tools.terraform]]
 version = "1.17.3"
 backend = "aqua:hashicorp/terraform"
