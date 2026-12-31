@@ -9,6 +9,9 @@
  * read-modify-write (with one seed-and-retry on absence) of `mutateConfig`.
  */
 
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ConfigSchema } from "@bccweb/schemas";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -182,5 +185,67 @@ describe("config record: mutateConfig", () => {
     const statusCode = (caught as { statusCode?: number } | undefined)?.statusCode;
     expect([409, 412]).toContain(statusCode);
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, "..", "..");
+const CONFIG_RECORD = "lib/configRecord.ts";
+
+/** Every non-test `.ts` source under `apps/api/src`, keyed by src-relative path. */
+async function nonTestSources(): Promise<Map<string, string>> {
+  const sources = new Map<string, string>();
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "__tests__") continue;
+        await walk(full);
+      } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+        const rel = path.relative(SRC, full).split(path.sep).join("/");
+        sources.set(rel, await fs.readFile(full, "utf8"));
+      }
+    }
+  }
+  await walk(SRC);
+  return sources;
+}
+
+const ALL_SOURCES = await nonTestSources();
+
+function filesMatching(sources: Map<string, string>, pattern: RegExp): string[] {
+  const matched: string[] = [];
+  for (const [rel, source] of sources) {
+    if (pattern.test(source)) matched.push(rel);
+  }
+  return matched.sort();
+}
+
+describe("config record ownership guard", () => {
+  test("G1 only lib/configRecord.ts names the config blob", () => {
+    expect(filesMatching(ALL_SOURCES, /"config\.json"/)).toEqual([CONFIG_RECORD]);
+  });
+
+  test("G2 no module outside the record defines a config loader", () => {
+    const nonOwners = new Map(ALL_SOURCES);
+    nonOwners.delete(CONFIG_RECORD);
+    const loaderPattern =
+      /(?:export\s+)?(?:async\s+)?function\s+(?:loadConfig|readRegistrationConfig|readConfig)\s*\(/;
+    expect(filesMatching(nonOwners, loaderPattern)).toEqual([]);
+  });
+
+  test("G3 configRecord.ts is the record's public surface", () => {
+    const source = ALL_SOURCES.get(CONFIG_RECORD) ?? "";
+    expect(source).toContain("export async function readConfig");
+    expect(source).toContain("export async function ensureConfig");
+    expect(source).toContain("export async function mutateConfig");
+    expect(source).toContain('from "./blobJson.js"');
+    expect(source).toContain('from "./blob.js"');
+    expect(source).toContain('from "./http.js"');
+    expect(source).toContain('from "@bccweb/schemas"');
+    expect(source).not.toContain("getContainerClient");
+    expect(source).not.toContain("getBlobServiceClient");
+    expect(source).not.toContain("respond");
+    expect(source).not.toContain("HttpError");
   });
 });
