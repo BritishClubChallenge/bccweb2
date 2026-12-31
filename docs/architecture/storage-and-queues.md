@@ -28,6 +28,10 @@ Atomic read-modify-write on either container uses 30-second blob leases —
 `withLease()` (public) / `withPrivateLease()` (private) in
 [`apps/api/src/lib/blob.ts`](../../apps/api/src/lib/blob.ts).
 
+`config.json` is owned by `apps/api/src/lib/configRecord.ts`: reads return schema
+defaults only when the blob is absent; malformed or unreadable config is an error
+(the season recompute fails rather than scoring on defaults).
+
 ### Two storage accounts per environment
 
 `data`/`data-private` and the runtime/queue plane live in **two separate Azure Storage

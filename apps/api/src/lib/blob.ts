@@ -72,8 +72,8 @@ function getPrivateContainer(): BlobContainerHandle {
 
 /**
  * Raw-container seam: returns the active adapter's container handle for the
- * public or private container. Used only by the documented raw seams (config,
- * clubs, seasonClubs, puretrack, puretrackGroups, signTofly wording/ledger/audit
+ * public or private container. Used only by the documented raw seams (clubs,
+ * seasonClubs, puretrack, puretrackGroups, signTofly wording/ledger/audit
  * log); every other production path must use the path-guarded accessors below.
  */
 export function getContainerClient(
@@ -91,7 +91,7 @@ export function getContainerClient(
 // guard (`blobPath.ts`) neutralises traversal and enforces the per-segment charset for
 // all such sinks; handlers still validate ids too. The eight documented raw-container
 // seams (puretrack, puretrackGroups, clubs, seasonClubs, signTofly/wording,
-// signTofly/ledger prefix listing, auditLog, admin config) intentionally bypass these
+// signTofly/ledger prefix listing, auditLog, admin auth tokens) intentionally bypass these
 // accessors because none of them interpolates user input into a path; none of them may
 // acquire a round path — the round family is reached only through the `roundPaths.ts`
 // leaf, whose builders validate each id at build time. Note: `.` and `..`

@@ -62,7 +62,7 @@ don't re-read the source.
   The eight documented raw-container seams — `functions/puretrack.ts`,
   `functions/puretrackGroups.ts`,
   `clubs.ts`, `seasonClubs.ts`, `signTofly/wording.ts`, `signTofly/ledger.ts` (prefix
-  listing), `auditLog.ts`, `admin.ts` (config) — intentionally bypass it because none
+  listing), `auditLog.ts`, `admin.ts` (auth token GC) — intentionally bypass it because none
   interpolates user input into a path. None of them may acquire a round path: the round
   family is reached only through the `roundPaths.ts` leaf, which validates each id when
   it builds the path.
@@ -150,6 +150,30 @@ don't re-read the source.
   stays `leaseId(path)`/`write(path, fn)`; snapshot/restore/lease calls resolve through
   the active adapter with no signature change.
 
+## configRecord.ts — the config record
+
+- The single production reader/writer of `config.json` (#273) and the only module
+  whose source names the blob. Exports exactly `readConfig()`, `ensureConfig()`,
+  `mutateConfig(update)`; admin keeps `translateLeaseConflict`.
+- **One fallback rule**: an absent config blob means `ConfigSchema.parse({})`; every
+  non-404 error propagates unchanged. "Malformed" means anything `readJson` rejects
+  beyond the 404 absence check — a schema-invalid shape (`BlobShapeError`), invalid
+  JSON, or a storage read failure. `ConfigSchema`'s lenient per-field `healed`/defaults
+  behaviour for recoverable records is unchanged.
+
+  | op | lease | missing config | non-404 error |
+  | --- | --- | --- | --- |
+  | `readConfig` | none | `ConfigSchema.parse({})` (no write) | propagated unchanged |
+  | `ensureConfig` | none + create-only seed | persist defaults (`ifNoneMatch: "*"`), return defaults | propagated unchanged |
+  | `mutateConfig` | `withPrivateLease` (one seed-and-retry) | seed defaults, retry the lease once | propagated unchanged |
+
+- `readConfigOrNull` is the only read-side 404 branch; `mutateConfig`'s 404 catch is
+  deliberately broad (any 404 inside the leased mutation seeds and retries once) to
+  match the old admin storage-404 catch. Ownership guard rows live in
+  `configRecord.test.ts` (`config record ownership guard`: only `lib/configRecord.ts`
+  names `config.json`, no other module defines a `loadConfig`/`readConfig`/
+  `readRegistrationConfig` loader).
+
 ## blobJson.ts — schema-validated JSON (the real read/write helpers live HERE, not blob.ts)
 
 - `readJson(client: BlobClientHandle, schema, path)` — validates vs zod, throws `BlobShapeError`, emits
@@ -196,6 +220,9 @@ don't re-read the source.
 - `updateRoundsIndex(round)` — upsert `rounds.json` summary (leased RMW).
 - `recomputeSeason(year)` — dedupes concurrent recomputes; rebuilds `seasons/{year}.json`,
   `results/{year}.json`, `rounds.json`. Uses `.lock` + `.recompute.lock`; may leave `.tmp` for forensics.
+  Reads config through `readConfig`, so a malformed/unreadable config rejects the pass
+  (no default-scored publish) and the existing callers handle it like any other
+  recompute failure.
 
 ## telemetry.ts / telemetryRedactor.ts
 

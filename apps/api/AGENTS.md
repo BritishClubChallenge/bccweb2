@@ -38,7 +38,7 @@ Lib helpers live in [`src/lib/AGENTS.md`](src/lib/AGENTS.md): `blob` (facade),
 `blobStore` + `blobStoreAzure` + `blobStoreMemory` (storage adapter port and its two
 implementations), `queueStoreMemory` (test-only queue producer sink), `blobJson`, `blobPath`,
 `auth` + `authHelpers`, `roundAuth`, `accountMutation`, `email`, `http`, `clientIp`, `pdf`,
-`rateLimit`, `recompute`, `recordTransaction`, `roundGates`, `roundBrief`, `roundRecord`,
+`rateLimit`, `configRecord`, `recompute`, `recordTransaction`, `roundGates`, `roundBrief`, `roundRecord`,
 `roundPaths`, `roundTransitions`, `puretrackApi`, `puretrackGroups`, `puretrackNames`,
 `puretrackPilots`, `puretrackStatus`, `puretrackGuard`, `puretrackRecord`, `teamCaptain`,
 `briefPdf`, `queue`,
