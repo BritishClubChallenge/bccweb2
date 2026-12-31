@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 British Club Challenge authors
 // SPDX-License-Identifier: MPL-2.0
 import type { BriefPdfStatus, RoundBrief, RoundStatus } from "@bccweb/types";
-import { ConfigSchema } from "@bccweb/schemas";
 
-import {
-  getPrivateBlobClient,
-  getPrivateBlockBlobClient,
-} from "./blob.js";
-import { readJson } from "./blobJson.js";
+import { getPrivateBlockBlobClient } from "./blob.js";
+import { readConfig } from "./configRecord.js";
 import {
   briefHtmlBody,
   briefPlainText,
@@ -15,7 +11,6 @@ import {
 } from "./email.js";
 import { mutateRound, mutateRoundRenewing } from "./roundRecord.js";
 import { briefPdfPath } from "./roundPaths.js";
-import { getTelemetryClient } from "./telemetry.js";
 
 const MAX_PDF_ERROR_LENGTH = 200;
 const REDACTED_ERROR_TEXT = "Brief PDF generation failed";
@@ -71,24 +66,7 @@ export async function sendBriefIfConfigured(
   brief: RoundBrief,
   pdfBuffer: Buffer | null,
 ): Promise<void> {
-  let recipients: string[] = [];
-  try {
-    const config = await readJson(
-      getPrivateBlobClient("config.json"),
-      ConfigSchema,
-      "config.json",
-    );
-    recipients = config.roundBriefRecipients;
-  } catch (_err: unknown) {
-    getTelemetryClient()?.trackEvent({
-      name: "brief.email.suppressed",
-      properties: {
-        reason: "config-read-failed",
-        roundId: brief.roundId,
-      },
-    });
-    return;
-  }
+  const recipients = (await readConfig()).roundBriefRecipients;
   if (recipients.length === 0) return;
 
   const dateDisplay = new Date(brief.date + "T00:00:00Z").toLocaleDateString(
